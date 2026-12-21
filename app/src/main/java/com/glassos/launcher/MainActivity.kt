@@ -10,8 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -19,7 +18,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -85,7 +85,9 @@ fun loadApps(context: Context): List<AppEntry> {
 fun drawableToBitmap(drawable: Drawable): Bitmap {
     val width = drawable.intrinsicWidth.coerceIn(1, 192)
     val height = drawable.intrinsicHeight.coerceIn(1, 192)
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val bitmap = Bitmap.createBitmap(
+        width, height, Bitmap.Config.ARGB_8888
+    )
     drawable.setBounds(0, 0, width, height)
     drawable.draw(Canvas(bitmap))
     return bitmap
@@ -93,10 +95,12 @@ fun drawableToBitmap(drawable: Drawable): Bitmap {
 
 fun launchApp(context: Context, packageName: String) {
     try {
-        context.packageManager.getLaunchIntentForPackage(packageName)?.let {
-            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(it)
-        }
+        context.packageManager
+            .getLaunchIntentForPackage(packageName)
+            ?.let {
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(it)
+            }
     } catch (_: Exception) {
     }
 }
@@ -104,12 +108,140 @@ fun launchApp(context: Context, packageName: String) {
 @Composable
 fun GlassOSScreen(context: Context) {
     val apps = remember { loadApps(context) }
-    var showAll by remember { mutableStateOf(false) }
-    var search by remember { mutableStateOf("") }
-    var currentPage by remember { mutableIntStateOf(0) }
+    val appMap = remember(apps) {
+        apps.associateBy { it.packageName }
+    }
 
-    val pageCount = 3
-    val pageSize = 12
+    val scope = rememberCoroutineScope()
+
+    var desktop by remember {
+        mutableStateOf(DesktopState())
+    }
+
+    var initialized by remember {
+        mutableStateOf(false)
+    }
+
+    var currentPage by remember {
+        mutableIntStateOf(0)
+    }
+
+    var showAll by remember {
+        mutableStateOf(false)
+    }
+
+    var search by remember {
+        mutableStateOf("")
+    }
+
+    var editing by remember {
+        mutableStateOf(false)
+    }
+
+    var selectedPackage by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var openedFolder by remember {
+        mutableStateOf<DesktopItem.Folder?>(null)
+    }
+
+    var renameFolder by remember {
+        mutableStateOf<DesktopItem.Folder?>(null)
+    }
+
+    var folderName by remember {
+        mutableStateOf("")
+    }
+
+    // Загружаем сохранённое расположение
+    LaunchedEffect(apps) {
+        val saved = DesktopStore.load(context)
+
+        val installed = apps.map { it.packageName }.toSet()
+
+        val validPages = saved.pages.map { page ->
+            page.mapNotNull { item ->
+                when (item) {
+                    is DesktopItem.App ->
+                        if (item.packageName in installed) item else null
+
+                    is DesktopItem.Folder -> {
+                        val validApps = item.apps.filter {
+                            it in installed
+                        }
+                        if (validApps.isNotEmpty()) {
+                            item.copy(apps = validApps)
+                        } else null
+                    }
+                }
+            }
+        }.toMutableList()
+
+        if (validPages.isEmpty()) {
+            apps.map { it.packageName }
+                .chunked(12)
+                .forEach { chunk ->
+                    validPages.add(
+                        chunk.map { DesktopItem.App(it) }
+                    )
+                }
+        } else {
+            val existing = validPages.flatMap { page ->
+                page.flatMap { item ->
+                    when (item) {
+                        is DesktopItem.App ->
+                            listOf(item.packageName)
+
+                        is DesktopItem.Folder -> item.apps
+                    }
+                }
+            }.toSet()
+
+            val missing = apps
+                .map { it.packageName }
+                .filter { it !in existing }
+
+            missing.forEach { packageName ->
+                val last = validPages.last().toMutableList()
+
+                if (last.size >= 12) {
+                    validPages.add(
+                        listOf(DesktopItem.App(packageName))
+                    )
+                } else {
+                    last.add(DesktopItem.App(packageName))
+                    validPages[validPages.lastIndex] = last
+                }
+            }
+        }
+
+        val validDock = saved.dock
+            .filter { it in installed }
+            .distinct()
+            .take(4)
+
+        desktop = DesktopState(
+            pages = validPages,
+            dock = if (validDock.isEmpty()) {
+                apps.take(4).map { it.packageName }
+            } else validDock
+        )
+
+        initialized = true
+    }
+
+    // Автоматическое сохранение
+    LaunchedEffect(desktop, initialized) {
+        if (initialized) {
+            DesktopStore.save(context, desktop)
+        }
+    }
+
+    val pageCount = maxOf(3, desktop.pages.size)
+    val pageApps = desktop.pages
+        .getOrNull(currentPage)
+        .orEmpty()
 
     val background = Brush.linearGradient(
         listOf(
@@ -118,6 +250,103 @@ fun GlassOSScreen(context: Context) {
             Color(0xFF17233F)
         )
     )
+
+    fun updatePages(pages: List<List<DesktopItem>>) {
+        desktop = desktop.copy(pages = pages)
+    }
+
+    fun moveSelected(direction: Int) {
+        val packageName = selectedPackage ?: return
+        val pages = desktop.pages.map { it.toMutableList() }
+            .toMutableList()
+
+        val source = pages.indexOfFirst { page ->
+            page.any {
+                it is DesktopItem.App &&
+                    it.packageName == packageName
+            }
+        }
+
+        if (source < 0) return
+
+        val target = source + direction
+        if (target !in pages.indices) return
+
+        val item = pages[source].first {
+            it is DesktopItem.App &&
+                it.packageName == packageName
+        }
+
+        pages[source].remove(item)
+        pages[target].add(item)
+
+        updatePages(pages)
+        currentPage = target
+    }
+
+    fun removeSelected() {
+        val packageName = selectedPackage ?: return
+
+        val pages = desktop.pages.map { page ->
+            page.filterNot {
+                it is DesktopItem.App &&
+                    it.packageName == packageName
+            }
+        }
+
+        updatePages(pages)
+        selectedPackage = null
+    }
+
+    fun createFolder(packageName: String) {
+        val selected = selectedPackage ?: return
+        if (selected == packageName) return
+
+        val pages = desktop.pages.map { it.toMutableList() }
+            .toMutableList()
+
+        val pageIndex = pages.indexOfFirst { page ->
+            page.any {
+                it is DesktopItem.App &&
+                    it.packageName == selected
+            }
+        }
+
+        if (pageIndex < 0) return
+
+        val page = pages[pageIndex]
+
+        val first = page.indexOfFirst {
+            it is DesktopItem.App &&
+                it.packageName == selected
+        }
+
+        val second = page.indexOfFirst {
+            it is DesktopItem.App &&
+                it.packageName == packageName
+        }
+
+        if (first < 0 || second < 0) return
+
+        val folder = DesktopItem.Folder(
+            id = "folder_${System.currentTimeMillis()}",
+            name = "Новая папка",
+            apps = listOf(selected, packageName)
+        )
+
+        val insertAt = minOf(first, second)
+
+        page.removeAll {
+            it is DesktopItem.App &&
+                (it.packageName == selected ||
+                 it.packageName == packageName)
+        }
+
+        page.add(insertAt, folder)
+
+        updatePages(pages)
+        selectedPackage = null
+    }
 
     Box(
         modifier = Modifier
@@ -135,29 +364,35 @@ fun GlassOSScreen(context: Context) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 18.dp, bottom = 22.dp),
+                        .padding(vertical = 18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         "‹",
                         color = Color.White,
                         fontSize = 38.sp,
-                        modifier = Modifier.clickable {
-                            showAll = false
-                            search = ""
+                        modifier = Modifier.pointerInput(Unit) {
+                            detectTapGestures {
+                                showAll = false
+                                search = ""
+                            }
                         }
                     )
+
                     Spacer(Modifier.width(16.dp))
+
                     Text(
                         "Приложения",
                         color = Color.White,
                         fontSize = 27.sp,
                         fontWeight = FontWeight.Medium
                     )
+
                     Spacer(Modifier.weight(1f))
+
                     Text(
                         "${apps.size}",
-                        color = Color.White.copy(alpha = 0.65f)
+                        color = Color.White.copy(alpha = 0.7f)
                     )
                 }
 
@@ -168,7 +403,7 @@ fun GlassOSScreen(context: Context) {
                             Color.White.copy(alpha = 0.17f),
                             RoundedCornerShape(20.dp)
                         )
-                        .padding(horizontal = 18.dp, vertical = 15.dp),
+                        .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("⌕", color = Color.White, fontSize = 25.sp)
@@ -182,7 +417,10 @@ fun GlassOSScreen(context: Context) {
                             color = Color.White,
                             fontSize = 16.sp
                         ),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(Color.White),
+                        cursorBrush =
+                            androidx.compose.ui.graphics.SolidColor(
+                                Color.White
+                            ),
                         decorationBox = { inner ->
                             Box {
                                 if (search.isEmpty()) {
@@ -207,7 +445,7 @@ fun GlassOSScreen(context: Context) {
                 if (filtered.isEmpty()) {
                     Text(
                         "Ничего не найдено",
-                        color = Color.White.copy(alpha = 0.7f),
+                        color = Color.White,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 40.dp),
@@ -217,11 +455,17 @@ fun GlassOSScreen(context: Context) {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(82.dp),
                         modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(22.dp),
-                        contentPadding = PaddingValues(bottom = 30.dp)
+                        horizontalArrangement =
+                            Arrangement.spacedBy(10.dp),
+                        verticalArrangement =
+                            Arrangement.spacedBy(22.dp),
+                        contentPadding =
+                            PaddingValues(bottom = 30.dp)
                     ) {
-                        items(filtered, key = { it.packageName }) { app ->
+                        items(
+                            filtered,
+                            key = { it.packageName }
+                        ) { app ->
                             AppIcon(app) {
                                 launchApp(context, app.packageName)
                             }
@@ -241,84 +485,143 @@ fun GlassOSScreen(context: Context) {
                 Spacer(Modifier.height(38.dp))
 
                 Text(
-                    SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()),
+                    SimpleDateFormat(
+                        "HH:mm",
+                        Locale.getDefault()
+                    ).format(Date()),
                     fontSize = 76.sp,
                     fontWeight = FontWeight.Light,
                     color = Color.White
                 )
 
                 Text(
-                    SimpleDateFormat("EEEE, d MMMM", Locale("ru"))
-                        .format(Date())
-                        .replaceFirstChar { it.uppercase() },
+                    SimpleDateFormat(
+                        "EEEE, d MMMM",
+                        Locale("ru")
+                    ).format(Date()).replaceFirstChar {
+                        it.uppercase()
+                    },
                     fontSize = 16.sp,
                     color = Color.White.copy(alpha = 0.8f)
                 )
 
                 Spacer(Modifier.height(26.dp))
 
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(12.dp)
+                ) {
                     GlassCard("ПОГОДА", "21°")
                     GlassCard("КАЛЕНДАРЬ", "Сегодня")
                 }
 
                 Spacer(Modifier.height(14.dp))
 
-                Box(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f)
-                        .pointerInput(currentPage) {
-                            var drag = 0f
-
-                            detectHorizontalDragGestures(
-                                onHorizontalDrag = { change, amount ->
-                                    change.consume()
-                                    drag += amount
-                                },
-                                onDragEnd = {
-                                    if (drag < -50f) {
-                                        currentPage =
-                                            (currentPage + 1).coerceAtMost(pageCount - 1)
-                                    } else if (drag > 50f) {
-                                        currentPage =
-                                            (currentPage - 1).coerceAtLeast(0)
-                                    }
-                                    drag = 0f
-                                },
-                                onDragCancel = {
-                                    drag = 0f
-                                }
-                            )
-                        }
+                        .weight(1f),
+                    horizontalArrangement =
+                        Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val pageApps = apps
-                        .drop(currentPage * pageSize)
-                        .take(pageSize)
+                    Text(
+                        "‹",
+                        color = Color.White,
+                        fontSize = 28.sp,
+                        modifier = Modifier.pointerInput(currentPage) {
+                            detectTapGestures {
+                                currentPage =
+                                    (currentPage - 1).coerceAtLeast(0)
+                            }
+                        }
+                    )
 
                     Column(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.Top
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.Center
                     ) {
                         pageApps.chunked(4).forEach { rowApps ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceAround
+                                horizontalArrangement =
+                                    Arrangement.SpaceAround
                             ) {
-                                rowApps.forEach { app ->
-                                    AppIcon(app) {
-                                        launchApp(context, app.packageName)
+                                rowApps.forEach { item ->
+                                    when (item) {
+                                        is DesktopItem.App -> {
+                                            val app =
+                                                appMap[item.packageName]
+
+                                            if (app != null) {
+                                                AppIcon(
+                                                    app = app,
+                                                    editing = editing,
+                                                    selected =
+                                                        selectedPackage ==
+                                                            app.packageName,
+                                                    onLongPress = {
+                                                        editing = true
+                                                        selectedPackage =
+                                                            app.packageName
+                                                    },
+                                                    onClick = {
+                                                        if (editing) {
+                                                            if (selectedPackage == null) {
+                                                                selectedPackage =
+                                                                    app.packageName
+                                                            } else {
+                                                                createFolder(
+                                                                    app.packageName
+                                                                )
+                                                            }
+                                                        } else {
+                                                            launchApp(
+                                                                context,
+                                                                app.packageName
+                                                            )
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
+
+                                        is DesktopItem.Folder -> {
+                                            FolderTile(
+                                                item,
+                                                onClick = {
+                                                    openedFolder = item
+                                                },
+                                                onLongPress = {
+                                                    renameFolder = item
+                                                    folderName = item.name
+                                                }
+                                            )
+                                        }
                                     }
                                 }
 
                                 repeat(4 - rowApps.size) {
-                                    Spacer(Modifier.weight(1f))
+                                    Spacer(Modifier.width(68.dp))
                                 }
                             }
                         }
                     }
+
+                    Text(
+                        "›",
+                        color = Color.White,
+                        fontSize = 28.sp,
+                        modifier = Modifier.pointerInput(currentPage) {
+                            detectTapGestures {
+                                currentPage =
+                                    (currentPage + 1)
+                                        .coerceAtMost(pageCount - 1)
+                            }
+                        }
+                    )
                 }
 
                 Row(
@@ -330,7 +633,10 @@ fun GlassOSScreen(context: Context) {
                         Box(
                             modifier = Modifier
                                 .padding(horizontal = 5.dp)
-                                .size(if (currentPage == index) 9.dp else 7.dp)
+                                .size(
+                                    if (currentPage == index) 9.dp
+                                    else 7.dp
+                                )
                                 .background(
                                     if (currentPage == index)
                                         Color.White
@@ -341,14 +647,76 @@ fun GlassOSScreen(context: Context) {
                     }
                 }
 
-                Text(
-                    "Все приложения  ›",
-                    color = Color.White,
-                    fontSize = 14.sp,
-                    modifier = Modifier
-                        .clickable { showAll = true }
-                        .padding(8.dp)
-                )
+                if (editing) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Color.White.copy(alpha = 0.16f),
+                                RoundedCornerShape(18.dp)
+                            )
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            "РЕДАКТИРОВАНИЕ",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+
+                        Text(
+                            "Выбери второе приложение, чтобы создать папку",
+                            color = Color.White.copy(alpha = 0.8f),
+                            fontSize = 11.sp
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement =
+                                Arrangement.SpaceEvenly
+                        ) {
+                            TextButton(
+                                onClick = { moveSelected(-1) }
+                            ) {
+                                Text("← Страница", color = Color.White)
+                            }
+
+                            TextButton(
+                                onClick = { moveSelected(1) }
+                            ) {
+                                Text("Страница →", color = Color.White)
+                            }
+
+                            TextButton(
+                                onClick = { removeSelected() }
+                            ) {
+                                Text("Убрать", color = Color.White)
+                            }
+
+                            TextButton(
+                                onClick = {
+                                    editing = false
+                                    selectedPackage = null
+                                }
+                            ) {
+                                Text("Готово", color = Color.White)
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        "Все приложения  ›",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        modifier = Modifier
+                            .pointerInput(Unit) {
+                                detectTapGestures {
+                                    showAll = true
+                                }
+                            }
+                            .padding(8.dp)
+                    )
+                }
 
                 Row(
                     modifier = Modifier
@@ -357,13 +725,19 @@ fun GlassOSScreen(context: Context) {
                             Color.White.copy(alpha = 0.20f),
                             RoundedCornerShape(30.dp)
                         )
-                        .padding(horizontal = 10.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                        .padding(
+                            horizontal = 10.dp,
+                            vertical = 14.dp
+                        ),
+                    horizontalArrangement =
+                        Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    apps.take(4).forEach { app ->
-                        AppIcon(app, compact = true) {
-                            launchApp(context, app.packageName)
+                    desktop.dock.forEach { packageName ->
+                        appMap[packageName]?.let { app ->
+                            AppIcon(app, compact = true) {
+                                launchApp(context, packageName)
+                            }
                         }
                     }
                 }
@@ -381,12 +755,105 @@ fun GlassOSScreen(context: Context) {
             }
         }
     }
+
+    // Окно папки
+    openedFolder?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { openedFolder = null },
+            title = { Text(folder.name) },
+            text = {
+                Column {
+                    folder.apps.forEach { packageName ->
+                        val app = appMap[packageName]
+                        if (app != null) {
+                            TextButton(
+                                onClick = {
+                                    openedFolder = null
+                                    launchApp(context, packageName)
+                                }
+                            ) {
+                                Text(app.name)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        renameFolder = folder
+                        folderName = folder.name
+                        openedFolder = null
+                    }
+                ) {
+                    Text("Переименовать")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { openedFolder = null }
+                ) {
+                    Text("Закрыть")
+                }
+            }
+        )
+    }
+
+    // Переименование папки
+    renameFolder?.let { folder ->
+        AlertDialog(
+            onDismissRequest = { renameFolder = null },
+            title = { Text("Название папки") },
+            text = {
+                OutlinedTextField(
+                    value = folderName,
+                    onValueChange = { folderName = it },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val pages = desktop.pages.map { page ->
+                            page.map { item ->
+                                if (
+                                    item is DesktopItem.Folder &&
+                                    item.id == folder.id
+                                ) {
+                                    item.copy(
+                                        name = folderName.ifBlank {
+                                            "Папка"
+                                        }
+                                    )
+                                } else item
+                            }
+                        }
+
+                        updatePages(pages)
+                        renameFolder = null
+                    }
+                ) {
+                    Text("Сохранить")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { renameFolder = null }
+                ) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
 }
 
 @Composable
 fun AppIcon(
     app: AppEntry,
     compact: Boolean = false,
+    editing: Boolean = false,
+    selected: Boolean = false,
+    onLongPress: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val bitmap = remember(app.packageName) {
@@ -395,21 +862,32 @@ fun AppIcon(
 
     Column(
         modifier = Modifier
-            .then(
-                if (compact) Modifier.width(58.dp)
-                else Modifier.width(68.dp)
+            .width(if (compact) 58.dp else 68.dp)
+            .background(
+                if (selected)
+                    Color.White.copy(alpha = 0.25f)
+                else Color.Transparent,
+                RoundedCornerShape(12.dp)
             )
-            .clickable { onClick() },
+            .pointerInput(app.packageName, editing) {
+                detectTapGestures(
+                    onTap = { onClick() },
+                    onLongPress = { onLongPress() }
+                )
+            },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Image(
             bitmap = bitmap,
             contentDescription = app.name,
-            modifier = Modifier.size(if (compact) 42.dp else 48.dp)
+            modifier = Modifier.size(
+                if (compact) 42.dp else 48.dp
+            )
         )
 
         if (!compact) {
             Spacer(Modifier.height(6.dp))
+
             Text(
                 app.name,
                 color = Color.White,
@@ -418,7 +896,60 @@ fun AppIcon(
                 textAlign = TextAlign.Center,
                 lineHeight = 12.sp
             )
+
+            if (editing && selected) {
+                Text(
+                    "✓",
+                    color = Color.White,
+                    fontSize = 12.sp
+                )
+            }
         }
+    }
+}
+
+@Composable
+fun FolderTile(
+    folder: DesktopItem.Folder,
+    onClick: () -> Unit,
+    onLongPress: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .width(68.dp)
+            .pointerInput(folder.id) {
+                detectTapGestures(
+                    onTap = { onClick() },
+                    onLongPress = { onLongPress() }
+                )
+            },
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .background(
+                    Color.White.copy(alpha = 0.22f),
+                    RoundedCornerShape(13.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                "▦",
+                color = Color.White,
+                fontSize = 30.sp
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        Text(
+            folder.name,
+            color = Color.White,
+            fontSize = 10.sp,
+            maxLines = 2,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
