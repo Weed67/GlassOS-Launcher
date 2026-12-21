@@ -8,6 +8,17 @@ import android.graphics.drawable.Drawable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -598,6 +609,7 @@ fun createFolder(packageName: String) {
                                                 if (app != null) {
                                                     AppIcon(
                                                         app = app,
+                                                        dragging = draggedPackage == app.packageName,
                                                         editing = editing,
                                                         selected = selectedPackage == app.packageName,
                                                         onLongPress = {
@@ -742,63 +754,7 @@ fun createFolder(packageName: String) {
                     }
                 }
 
-                if (editing) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                Color.White.copy(alpha = 0.16f),
-                                RoundedCornerShape(18.dp)
-                            )
-                            .padding(10.dp)
-                    ) {
-                        Text(
-                            "РЕДАКТИРОВАНИЕ",
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-
-                        Text(
-                            "Выбери второе приложение, чтобы создать папку",
-                            color = Color.White.copy(alpha = 0.8f),
-                            fontSize = 11.sp
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement =
-                                Arrangement.SpaceEvenly
-                        ) {
-                            TextButton(
-                                onClick = { moveSelected(-1) }
-                            ) {
-                                Text("← Страница", color = Color.White)
-                            }
-
-                            TextButton(
-                                onClick = { moveSelected(1) }
-                            ) {
-                                Text("Страница →", color = Color.White)
-                            }
-
-                            TextButton(
-                                onClick = { removeSelected() }
-                            ) {
-                                Text("Убрать", color = Color.White)
-                            }
-
-                            TextButton(
-                                onClick = {
-                                    editing = false
-                                    selectedPackage = null
-                                }
-                            ) {
-                                Text("Готово", color = Color.White)
-                            }
-                        }
-                    }
-                } else {
+                if (!editing) {
                     Text(
                         "Все приложения  ›",
                         color = Color.White,
@@ -849,6 +805,58 @@ fun createFolder(packageName: String) {
                 Spacer(Modifier.height(6.dp))
             }
         }
+        // Плавающая иконка во время перетаскивания
+        draggedPackage?.let { packageName ->
+            val position = dragPosition
+            val app = appMap[packageName]
+
+            if (position != null && app != null) {
+                val bitmap = remember(packageName) {
+                    drawableToBitmap(app.icon).asImageBitmap()
+                }
+
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(
+                                (position.x - 34.dp.toPx()).roundToInt(),
+                                (position.y - 34.dp.toPx()).roundToInt()
+                            )
+                        }
+                        .width(68.dp)
+                        .graphicsLayer {
+                            scaleX = 1.12f
+                            scaleY = 1.12f
+                            shadowElevation = 22.dp.toPx()
+                        }
+                        .background(
+                            Color.White.copy(alpha = 0.18f),
+                            RoundedCornerShape(14.dp)
+                        ),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = app.name,
+                            modifier = Modifier.size(48.dp)
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            app.name,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center,
+                            lineHeight = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
     }
 
     // Окно папки
@@ -948,6 +956,7 @@ fun AppIcon(
     compact: Boolean = false,
     editing: Boolean = false,
     selected: Boolean = false,
+    dragging: Boolean = false,
     onLongPress: () -> Unit = {},
     onPositioned: (Rect) -> Unit = {},
     onDragStart: (Offset) -> Unit = {},
@@ -959,6 +968,26 @@ fun AppIcon(
         drawableToBitmap(app.icon).asImageBitmap()
     }
 
+    val wiggleTransition = rememberInfiniteTransition(label = "icon-wiggle")
+    val wiggle by wiggleTransition.animateFloat(
+        initialValue = -1.2f,
+        targetValue = 1.2f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(180),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "wiggle"
+    )
+
+    val iconScale by animateFloatAsState(
+        targetValue = if (selected) 1.12f else 1f,
+        animationSpec = spring(
+            dampingRatio = 0.55f,
+            stiffness = 420f
+        ),
+        label = "icon-scale"
+    )
+
     Column(
         modifier = Modifier
             .width(if (compact) 58.dp else 68.dp)
@@ -968,6 +997,14 @@ fun AppIcon(
                 else Color.Transparent,
                 RoundedCornerShape(12.dp)
             )
+            .graphicsLayer {
+                scaleX = iconScale
+                scaleY = iconScale
+                rotationZ = if (editing && !selected) wiggle else 0f
+                translationY = if (selected) -7.dp.toPx() else 0f
+                shadowElevation = if (selected) 18.dp.toPx() else 0f
+                alpha = if (dragging) 0f else 1f
+            }
             .onGloballyPositioned { coordinates ->
                 if (!compact) onPositioned(coordinates.boundsInRoot())
             }
