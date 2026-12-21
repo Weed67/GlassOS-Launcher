@@ -11,6 +11,16 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -142,6 +152,11 @@ fun GlassOSScreen(context: Context) {
         mutableStateOf<String?>(null)
     }
 
+    val iconBounds = remember { mutableStateMapOf<String, Rect>() }
+val cellBounds = remember { mutableStateMapOf<Int, Rect>() }
+    var draggedPackage by remember { mutableStateOf<String?>(null) }
+    var dragPosition by remember { mutableStateOf<Offset?>(null) }
+
     var openedFolder by remember {
         mutableStateOf<DesktopItem.Folder?>(null)
     }
@@ -166,6 +181,8 @@ fun GlassOSScreen(context: Context) {
                     is DesktopItem.App ->
                         if (item.packageName in installed) item else null
 
+                    is DesktopItem.Empty -> item
+
                     is DesktopItem.Folder -> {
                         val validApps = item.apps.filter {
                             it in installed
@@ -180,7 +197,7 @@ fun GlassOSScreen(context: Context) {
 
         if (validPages.isEmpty()) {
             apps.map { it.packageName }
-                .chunked(12)
+                .chunked(20)
                 .forEach { chunk ->
                     validPages.add(
                         chunk.map { DesktopItem.App(it) }
@@ -194,6 +211,7 @@ fun GlassOSScreen(context: Context) {
                             listOf(item.packageName)
 
                         is DesktopItem.Folder -> item.apps
+                        is DesktopItem.Empty -> emptyList()
                     }
                 }
             }.toSet()
@@ -205,7 +223,7 @@ fun GlassOSScreen(context: Context) {
             missing.forEach { packageName ->
                 val last = validPages.last().toMutableList()
 
-                if (last.size >= 12) {
+                if (last.size >= 20) {
                     validPages.add(
                         listOf(DesktopItem.App(packageName))
                     )
@@ -284,70 +302,78 @@ fun GlassOSScreen(context: Context) {
         currentPage = target
     }
 
+    fun reorderApps(sourcePackage: String, targetPackage: String) {
+        if (sourcePackage == targetPackage) return
+
+        val pages = desktop.pages.map { it.toMutableList() }.toMutableList()
+        val page = pages.getOrNull(currentPage) ?: return
+
+        val sourceIndex = page.indexOfFirst {
+            it is DesktopItem.App && it.packageName == sourcePackage
+        }
+        val targetIndex = page.indexOfFirst {
+            it is DesktopItem.App && it.packageName == targetPackage
+        }
+
+        if (sourceIndex < 0 || targetIndex < 0) return
+
+        val source = page[sourceIndex]
+        page[sourceIndex] = page[targetIndex]
+        page[targetIndex] = source
+
+        updatePages(pages)
+    }
+
     fun removeSelected() {
-        val packageName = selectedPackage ?: return
+    val packageName = selectedPackage ?: return
+    val pages = desktop.pages.map { it.toMutableList() }.toMutableList()
 
-        val pages = desktop.pages.map { page ->
-            page.filterNot {
-                it is DesktopItem.App &&
-                    it.packageName == packageName
-            }
-        }
+    val pageIndex = pages.indexOfFirst { page ->
+        page.any { it is DesktopItem.App && it.packageName == packageName }
+    }
+    if (pageIndex < 0) return
 
-        updatePages(pages)
-        selectedPackage = null
+    val index = pages[pageIndex].indexOfFirst {
+        it is DesktopItem.App && it.packageName == packageName
+    }
+    pages[pageIndex][index] = DesktopItem.Empty
+
+    updatePages(pages)
+    selectedPackage = null
+}
+
+fun createFolder(packageName: String) {
+    val selected = selectedPackage ?: return
+    if (selected == packageName) return
+
+    val pages = desktop.pages.map { it.toMutableList() }.toMutableList()
+
+    val pageIndex = pages.indexOfFirst { page ->
+        page.any { it is DesktopItem.App && it.packageName == selected } &&
+        page.any { it is DesktopItem.App && it.packageName == packageName }
+    }
+    if (pageIndex < 0) return
+
+    val page = pages[pageIndex]
+    val first = page.indexOfFirst {
+        it is DesktopItem.App && it.packageName == selected
+    }
+    val second = page.indexOfFirst {
+        it is DesktopItem.App && it.packageName == packageName
     }
 
-    fun createFolder(packageName: String) {
-        val selected = selectedPackage ?: return
-        if (selected == packageName) return
+    if (first < 0 || second < 0) return
 
-        val pages = desktop.pages.map { it.toMutableList() }
-            .toMutableList()
+    page[first] = DesktopItem.Folder(
+        id = "folder_${System.currentTimeMillis()}",
+        name = "Новая папка",
+        apps = listOf(selected, packageName)
+    )
+    page[second] = DesktopItem.Empty
 
-        val pageIndex = pages.indexOfFirst { page ->
-            page.any {
-                it is DesktopItem.App &&
-                    it.packageName == selected
-            }
-        }
-
-        if (pageIndex < 0) return
-
-        val page = pages[pageIndex]
-
-        val first = page.indexOfFirst {
-            it is DesktopItem.App &&
-                it.packageName == selected
-        }
-
-        val second = page.indexOfFirst {
-            it is DesktopItem.App &&
-                it.packageName == packageName
-        }
-
-        if (first < 0 || second < 0) return
-
-        val folder = DesktopItem.Folder(
-            id = "folder_${System.currentTimeMillis()}",
-            name = "Новая папка",
-            apps = listOf(selected, packageName)
-        )
-
-        val insertAt = minOf(first, second)
-
-        page.removeAll {
-            it is DesktopItem.App &&
-                (it.packageName == selected ||
-                 it.packageName == packageName)
-        }
-
-        page.add(insertAt, folder)
-
-        updatePages(pages)
-        selectedPackage = null
-    }
-
+    updatePages(pages)
+    selectedPackage = null
+}
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -537,79 +563,148 @@ fun GlassOSScreen(context: Context) {
                         }
                     )
 
+                    val pageSlots = (
+                        pageApps + List((20 - pageApps.size).coerceAtLeast(0)) {
+                            DesktopItem.Empty
+                        }
+                    ).take(20)
+
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.Center
                     ) {
-                        pageApps.chunked(4).forEach { rowApps ->
+                        pageSlots.chunked(5).forEachIndexed { rowIndex, rowItems ->
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 12.dp),
-                                horizontalArrangement =
-                                    Arrangement.SpaceAround
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Start
                             ) {
-                                rowApps.forEach { item ->
-                                    when (item) {
-                                        is DesktopItem.App -> {
-                                            val app =
-                                                appMap[item.packageName]
+                                rowItems.forEachIndexed { columnIndex, item ->
+                                    val slotIndex = rowIndex * 5 + columnIndex
 
-                                            if (app != null) {
-                                                AppIcon(
-                                                    app = app,
-                                                    editing = editing,
-                                                    selected =
-                                                        selectedPackage ==
-                                                            app.packageName,
-                                                    onLongPress = {
-                                                        editing = true
-                                                        selectedPackage =
-                                                            app.packageName
-                                                    },
-                                                    onClick = {
-                                                        if (editing) {
-                                                            if (selectedPackage == null) {
-                                                                selectedPackage =
-                                                                    app.packageName
-                                                            } else {
-                                                                createFolder(
-                                                                    app.packageName
-                                                                )
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(92.dp)
+                                            .onGloballyPositioned { coordinates ->
+                                                cellBounds[slotIndex] =
+                                                    coordinates.boundsInRoot()
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        when (item) {
+                                            is DesktopItem.App -> {
+                                                val app = appMap[item.packageName]
+
+                                                if (app != null) {
+                                                    AppIcon(
+                                                        app = app,
+                                                        editing = editing,
+                                                        selected = selectedPackage == app.packageName,
+                                                        onLongPress = {
+                                                            editing = true
+                                                            selectedPackage = app.packageName
+                                                        },
+                                                        onPositioned = { bounds ->
+                                                            iconBounds[app.packageName] = bounds
+                                                        },
+                                                        onDragStart = { fingerPosition ->
+                                                            editing = true
+                                                            selectedPackage = app.packageName
+                                                            draggedPackage = app.packageName
+                                                            dragPosition =
+                                                                iconBounds[app.packageName]?.topLeft?.plus(fingerPosition)
+                                                        },
+                                                        onDrag = { delta ->
+                                                            dragPosition =
+                                                                (dragPosition ?: Offset.Zero) + delta
+                                                        },
+                                                        onDragEnd = {
+                                                            val source = draggedPackage
+                                                            val point = dragPosition
+
+                                                            if (source != null && point != null) {
+                                                                val targetSlot = cellBounds.entries
+                                                                    .firstOrNull { it.value.contains(point) }
+                                                                    ?.key
+
+                                                                if (targetSlot != null) {
+                                                                    val pages = desktop.pages
+                                                                        .map { it.toMutableList() }
+                                                                        .toMutableList()
+
+                                                                    val page = pages.getOrNull(currentPage)
+
+                                                                    if (page != null) {
+                                                                        while (page.size < 20) {
+                                                                            page.add(DesktopItem.Empty)
+                                                                        }
+
+                                                                        val sourceSlot = page.indexOfFirst {
+                                                                            it is DesktopItem.App &&
+                                                                                it.packageName == source
+                                                                        }
+
+                                                                        if (sourceSlot >= 0 &&
+                                                                            targetSlot != sourceSlot
+                                                                        ) {
+                                                                            when (val target = page[targetSlot]) {
+                                                                                is DesktopItem.Empty -> {
+                                                                                    page[sourceSlot] =
+                                                                                        DesktopItem.Empty
+                                                                                    page[targetSlot] =
+                                                                                        DesktopItem.App(source)
+                                                                                    updatePages(pages)
+                                                                                }
+
+                                                                                is DesktopItem.App -> {
+                                                                                    createFolder(target.packageName)
+                                                                                }
+
+                                                                                is DesktopItem.Folder -> Unit
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
-                                                        } else {
-                                                            launchApp(
-                                                                context,
-                                                                app.packageName
-                                                            )
+
+                                                            draggedPackage = null
+                                                            dragPosition = null
+                                                        },
+                                                        onClick = {
+                                                            if (editing) {
+                                                                if (selectedPackage == null) {
+                                                                    selectedPackage = app.packageName
+                                                                } else {
+                                                                    createFolder(app.packageName)
+                                                                }
+                                                            } else {
+                                                                launchApp(context, app.packageName)
+                                                            }
                                                         }
+                                                    )
+                                                }
+                                            }
+
+                                            is DesktopItem.Folder -> {
+                                                FolderTile(
+                                                    item,
+                                                    onClick = {
+                                                        openedFolder = item
+                                                    },
+                                                    onLongPress = {
+                                                        renameFolder = item
+                                                        folderName = item.name
                                                     }
                                                 )
                                             }
-                                        }
 
-                                        is DesktopItem.Folder -> {
-                                            FolderTile(
-                                                item,
-                                                onClick = {
-                                                    openedFolder = item
-                                                },
-                                                onLongPress = {
-                                                    renameFolder = item
-                                                    folderName = item.name
-                                                }
-                                            )
+                                            is DesktopItem.Empty -> Unit
                                         }
                                     }
-                                }
-
-                                repeat(4 - rowApps.size) {
-                                    Spacer(Modifier.width(68.dp))
                                 }
                             }
                         }
                     }
-
                     Text(
                         "›",
                         color = Color.White,
@@ -854,6 +949,10 @@ fun AppIcon(
     editing: Boolean = false,
     selected: Boolean = false,
     onLongPress: () -> Unit = {},
+    onPositioned: (Rect) -> Unit = {},
+    onDragStart: (Offset) -> Unit = {},
+    onDrag: (Offset) -> Unit = {},
+    onDragEnd: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val bitmap = remember(app.packageName) {
@@ -869,11 +968,36 @@ fun AppIcon(
                 else Color.Transparent,
                 RoundedCornerShape(12.dp)
             )
-            .pointerInput(app.packageName, editing) {
-                detectTapGestures(
-                    onTap = { onClick() },
-                    onLongPress = { onLongPress() }
-                )
+            .onGloballyPositioned { coordinates ->
+                if (!compact) onPositioned(coordinates.boundsInRoot())
+            }
+            .pointerInput(app.packageName, compact) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+
+                    if (compact) {
+                        if (waitForUpOrCancellation() != null) {
+                            onClick()
+                        }
+                    } else {
+                        val longPress = awaitLongPressOrCancellation(down.id)
+
+                        if (longPress == null) {
+                            onClick()
+                        } else {
+                            onLongPress()
+                            onDragStart(longPress.position)
+
+                            drag(longPress.id) { change ->
+                                val delta = change.positionChange()
+                                change.consume()
+                                onDrag(delta)
+                            }
+
+                            onDragEnd()
+                        }
+                    }
+                }
             },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

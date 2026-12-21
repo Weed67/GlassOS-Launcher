@@ -25,6 +25,8 @@ sealed class DesktopItem {
         val name: String,
         val apps: List<String>
     ) : DesktopItem()
+
+    object Empty : DesktopItem()
 }
 
 data class DesktopState(
@@ -85,6 +87,10 @@ object DesktopStore {
                         itemJson.put("package", item.packageName)
                     }
 
+                    is DesktopItem.Empty -> {
+                        itemJson.put("type", "empty")
+                    }
+
                     is DesktopItem.Folder -> {
                         itemJson.put("type", "folder")
                         itemJson.put("id", item.id)
@@ -136,6 +142,10 @@ object DesktopStore {
                         ?: continue
 
                     when (item.optString("type")) {
+                        "empty" -> {
+                            items.add(DesktopItem.Empty)
+                        }
+
                         "app" -> {
                             val packageName =
                                 item.optString("package")
