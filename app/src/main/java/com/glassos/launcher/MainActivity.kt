@@ -11,10 +11,12 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
@@ -24,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -39,7 +42,6 @@ data class AppEntry(
 )
 
 class MainActivity : ComponentActivity() {
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -68,9 +70,9 @@ fun loadApps(context: Context): List<AppEntry> {
         .mapNotNull { info ->
             try {
                 AppEntry(
-                    name = info.loadLabel(context.packageManager).toString(),
-                    packageName = info.activityInfo.packageName,
-                    icon = info.loadIcon(context.packageManager)
+                    info.loadLabel(context.packageManager).toString(),
+                    info.activityInfo.packageName,
+                    info.loadIcon(context.packageManager)
                 )
             } catch (_: Exception) {
                 null
@@ -84,18 +86,16 @@ fun drawableToBitmap(drawable: Drawable): Bitmap {
     val width = drawable.intrinsicWidth.coerceIn(1, 192)
     val height = drawable.intrinsicHeight.coerceIn(1, 192)
     val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bitmap)
     drawable.setBounds(0, 0, width, height)
-    drawable.draw(canvas)
+    drawable.draw(Canvas(bitmap))
     return bitmap
 }
 
 fun launchApp(context: Context, packageName: String) {
     try {
-        val intent = context.packageManager.getLaunchIntentForPackage(packageName)
-        if (intent != null) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
+        context.packageManager.getLaunchIntentForPackage(packageName)?.let {
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(it)
         }
     } catch (_: Exception) {
     }
@@ -106,6 +106,10 @@ fun GlassOSScreen(context: Context) {
     val apps = remember { loadApps(context) }
     var showAll by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
+    var currentPage by remember { mutableIntStateOf(0) }
+
+    val pageCount = 3
+    val pageSize = 12
 
     val background = Brush.linearGradient(
         listOf(
@@ -143,22 +147,17 @@ fun GlassOSScreen(context: Context) {
                             search = ""
                         }
                     )
-
                     Spacer(Modifier.width(16.dp))
-
                     Text(
                         "Приложения",
                         color = Color.White,
                         fontSize = 27.sp,
                         fontWeight = FontWeight.Medium
                     )
-
                     Spacer(Modifier.weight(1f))
-
                     Text(
                         "${apps.size}",
-                        color = Color.White.copy(alpha = 0.65f),
-                        fontSize = 14.sp
+                        color = Color.White.copy(alpha = 0.65f)
                     )
                 }
 
@@ -184,16 +183,15 @@ fun GlassOSScreen(context: Context) {
                             fontSize = 16.sp
                         ),
                         cursorBrush = androidx.compose.ui.graphics.SolidColor(Color.White),
-                        decorationBox = { innerTextField ->
+                        decorationBox = { inner ->
                             Box {
                                 if (search.isEmpty()) {
                                     Text(
                                         "Поиск приложений",
-                                        color = Color.White.copy(alpha = 0.55f),
-                                        fontSize = 16.sp
+                                        color = Color.White.copy(alpha = 0.55f)
                                     )
                                 }
-                                innerTextField()
+                                inner()
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -202,11 +200,11 @@ fun GlassOSScreen(context: Context) {
 
                 Spacer(Modifier.height(22.dp))
 
-                val filteredApps = apps.filter {
+                val filtered = apps.filter {
                     it.name.contains(search, ignoreCase = true)
                 }
 
-                if (filteredApps.isEmpty()) {
+                if (filtered.isEmpty()) {
                     Text(
                         "Ничего не найдено",
                         color = Color.White.copy(alpha = 0.7f),
@@ -223,13 +221,10 @@ fun GlassOSScreen(context: Context) {
                         verticalArrangement = Arrangement.spacedBy(22.dp),
                         contentPadding = PaddingValues(bottom = 30.dp)
                     ) {
-                        items(filteredApps, key = { it.packageName }) { app ->
-                            AppIcon(
-                                app = app,
-                                onClick = {
-                                    launchApp(context, app.packageName)
-                                }
-                            )
+                        items(filtered, key = { it.packageName }) { app ->
+                            AppIcon(app) {
+                                launchApp(context, app.packageName)
+                            }
                         }
                     }
                 }
@@ -240,10 +235,10 @@ fun GlassOSScreen(context: Context) {
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(24.dp),
+                    .padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Spacer(Modifier.height(48.dp))
+                Spacer(Modifier.height(38.dp))
 
                 Text(
                     SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date()),
@@ -253,55 +248,127 @@ fun GlassOSScreen(context: Context) {
                 )
 
                 Text(
-                    SimpleDateFormat(
-                        "EEEE, d MMMM",
-                        Locale("ru")
-                    ).format(Date()).replaceFirstChar { it.uppercase() },
+                    SimpleDateFormat("EEEE, d MMMM", Locale("ru"))
+                        .format(Date())
+                        .replaceFirstChar { it.uppercase() },
                     fontSize = 16.sp,
                     color = Color.White.copy(alpha = 0.8f)
                 )
 
-                Spacer(Modifier.height(42.dp))
+                Spacer(Modifier.height(26.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     GlassCard("ПОГОДА", "21°")
                     GlassCard("КАЛЕНДАРЬ", "Сегодня")
                 }
 
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.height(14.dp))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .pointerInput(currentPage) {
+                            var drag = 0f
+
+                            detectHorizontalDragGestures(
+                                onHorizontalDrag = { change, amount ->
+                                    change.consume()
+                                    drag += amount
+                                },
+                                onDragEnd = {
+                                    if (drag < -50f) {
+                                        currentPage =
+                                            (currentPage + 1).coerceAtMost(pageCount - 1)
+                                    } else if (drag > 50f) {
+                                        currentPage =
+                                            (currentPage - 1).coerceAtLeast(0)
+                                    }
+                                    drag = 0f
+                                },
+                                onDragCancel = {
+                                    drag = 0f
+                                }
+                            )
+                        }
+                ) {
+                    val pageApps = apps
+                        .drop(currentPage * pageSize)
+                        .take(pageSize)
+
+                    Column(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.Top
+                    ) {
+                        pageApps.chunked(4).forEach { rowApps ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceAround
+                            ) {
+                                rowApps.forEach { app ->
+                                    AppIcon(app) {
+                                        launchApp(context, app.packageName)
+                                    }
+                                }
+
+                                repeat(4 - rowApps.size) {
+                                    Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                ) {
+                    repeat(pageCount) { index ->
+                        Box(
+                            modifier = Modifier
+                                .padding(horizontal = 5.dp)
+                                .size(if (currentPage == index) 9.dp else 7.dp)
+                                .background(
+                                    if (currentPage == index)
+                                        Color.White
+                                    else Color.White.copy(alpha = 0.4f),
+                                    CircleShape
+                                )
+                        )
+                    }
+                }
 
                 Text(
                     "Все приложения  ›",
                     color = Color.White,
-                    fontSize = 15.sp,
+                    fontSize = 14.sp,
                     modifier = Modifier
                         .clickable { showAll = true }
-                        .padding(14.dp)
+                        .padding(8.dp)
                 )
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
-                            Color.White.copy(alpha = 0.19f),
+                            Color.White.copy(alpha = 0.20f),
                             RoundedCornerShape(30.dp)
                         )
-                        .padding(horizontal = 12.dp, vertical = 14.dp),
+                        .padding(horizontal = 10.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     apps.take(4).forEach { app ->
-                        AppIcon(
-                            app = app,
-                            compact = true,
-                            onClick = {
-                                launchApp(context, app.packageName)
-                            }
-                        )
+                        AppIcon(app, compact = true) {
+                            launchApp(context, app.packageName)
+                        }
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
 
                 Text(
                     "GLASSOS • LIQUID GLASS",
@@ -309,6 +376,8 @@ fun GlassOSScreen(context: Context) {
                     fontSize = 10.sp,
                     letterSpacing = 2.sp
                 )
+
+                Spacer(Modifier.height(6.dp))
             }
         }
     }
@@ -326,25 +395,28 @@ fun AppIcon(
 
     Column(
         modifier = Modifier
-            .then(if (compact) Modifier.width(58.dp) else Modifier.fillMaxWidth())
+            .then(
+                if (compact) Modifier.width(58.dp)
+                else Modifier.width(68.dp)
+            )
             .clickable { onClick() },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Image(
             bitmap = bitmap,
             contentDescription = app.name,
-            modifier = Modifier.size(if (compact) 42.dp else 52.dp)
+            modifier = Modifier.size(if (compact) 42.dp else 48.dp)
         )
 
         if (!compact) {
-            Spacer(Modifier.height(7.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
                 app.name,
                 color = Color.White,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 maxLines = 2,
                 textAlign = TextAlign.Center,
-                lineHeight = 14.sp
+                lineHeight = 12.sp
             )
         }
     }
