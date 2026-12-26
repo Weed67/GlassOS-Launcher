@@ -15,6 +15,10 @@ import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.AdaptiveIconDrawable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
@@ -621,133 +625,142 @@ fun createFolder(packageName: String) {
         }
 
         if (showAll) {
+            // список как в iOS
+            val searchFocus = remember { FocusRequester() }
+            LaunchedEffect(Unit) { searchFocus.requestFocus() }
+
+            val close = {
+                showAll = false
+                search = ""
+            }
+            val filtered = apps.filter { it.name.contains(search.trim(), ignoreCase = true) }
+            // сначала русские буквы, потом латиница, в конце всё остальное
+            val groups = filtered.groupBy {
+                val c = it.name.trim().firstOrNull()?.uppercaseChar() ?: '#'
+                if (c == 'Ё') 'Е' else if (c.isLetter()) c else '#'
+            }.toList().sortedBy { (c, _) ->
+                when {
+                    c in 'А'..'Я' -> c.code
+                    c == '#' -> 100000
+                    else -> 10000 + c.code
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
+                    .imePadding()
+                    .padding(horizontal = 16.dp)
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 18.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.18f))
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("⌕", color = Color.White.copy(alpha = 0.6f), fontSize = 22.sp)
+                        Spacer(Modifier.width(8.dp))
+                        BasicTextField(
+                            value = search,
+                            onValueChange = { search = it },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                color = Color.White,
+                                fontSize = 17.sp
+                            ),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(Color.White),
+                            decorationBox = { inner ->
+                                Box {
+                                    if (search.isEmpty()) {
+                                        Text(
+                                            "Библиотека приложений",
+                                            color = Color.White.copy(alpha = 0.55f),
+                                            fontSize = 17.sp,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    inner()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().focusRequester(searchFocus)
+                        )
+                    }
                     Text(
-                        "‹",
+                        "Отмена",
                         color = Color.White,
-                        fontSize = 38.sp,
-                        modifier = Modifier.pointerInput(Unit) {
-                            detectTapGestures {
-                                showAll = false
-                                search = ""
+                        fontSize = 17.sp,
+                        modifier = Modifier
+                            .pointerInput(Unit) { detectTapGestures { close() } }
+                            .padding(start = 14.dp, top = 8.dp, bottom = 8.dp)
+                    )
+                }
+
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 30.dp)
+                ) {
+                    groups.forEach { (letter, list) ->
+                        item(key = "letter_$letter") {
+                            Column(Modifier.padding(top = 14.dp)) {
+                                Text(
+                                    letter.toString(),
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(bottom = 4.dp)
+                                )
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.2f))
                             }
                         }
-                    )
-
-                    Spacer(Modifier.width(16.dp))
-
-                    Text(
-                        "Приложения",
-                        color = Color.White,
-                        fontSize = 27.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-
-                    Spacer(Modifier.weight(1f))
-
-                    Text(
-                        "${apps.size}",
-                        color = Color.White.copy(alpha = 0.7f)
-                    )
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Color.White.copy(alpha = 0.17f),
-                            RoundedCornerShape(20.dp)
-                        )
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("⌕", color = Color.White, fontSize = 25.sp)
-                    Spacer(Modifier.width(12.dp))
-
-                    BasicTextField(
-                        value = search,
-                        onValueChange = { search = it },
-                        singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(
-                            color = Color.White,
-                            fontSize = 16.sp
-                        ),
-                        cursorBrush =
-                            androidx.compose.ui.graphics.SolidColor(
-                                Color.White
-                            ),
-                        decorationBox = { inner ->
-                            Box {
-                                if (search.isEmpty()) {
+                        list.forEach { app ->
+                            item(key = app.packageName) {
+                                val bitmap = remember(app.packageName) {
+                                    drawableToBitmap(app.icon).asImageBitmap()
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .pointerInput(app.packageName) {
+                                            detectTapGestures(
+                                                onTap = { launchApp(context, app.packageName) },
+                                                // долгий тап возвращает на рабочий стол
+                                                onLongPress = {
+                                                    val onDesktop = desktop.pages.flatten().any {
+                                                        (it is DesktopItem.App && it.packageName == app.packageName) ||
+                                                            (it is DesktopItem.Folder && app.packageName in it.apps)
+                                                    } || app.packageName in desktop.dock
+                                                    if (!onDesktop) {
+                                                        placeOnPage(app.packageName, currentPage)
+                                                        close()
+                                                    }
+                                                }
+                                            )
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Image(
+                                        bitmap = bitmap,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
+                                    )
+                                    Spacer(Modifier.width(14.dp))
                                     Text(
-                                        "Поиск приложений",
-                                        color = Color.White.copy(alpha = 0.55f)
+                                        app.name,
+                                        color = Color.White,
+                                        fontSize = 17.sp,
+                                        maxLines = 1
                                     )
                                 }
-                                inner()
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                Spacer(Modifier.height(22.dp))
-
-                val filtered = apps.filter {
-                    it.name.contains(search, ignoreCase = true)
-                }
-
-                if (filtered.isEmpty()) {
-                    Text(
-                        "Ничего не найдено",
-                        color = Color.White,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 40.dp),
-                        textAlign = TextAlign.Center
-                    )
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(82.dp),
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement =
-                            Arrangement.spacedBy(10.dp),
-                        verticalArrangement =
-                            Arrangement.spacedBy(22.dp),
-                        contentPadding =
-                            PaddingValues(bottom = 30.dp)
-                    ) {
-                        items(
-                            filtered,
-                            key = { it.packageName }
-                        ) { app ->
-                            AppIcon(
-                                app = app,
-                                onLongPress = {
-                                    val onDesktop = desktop.pages.flatten().any {
-                                        (it is DesktopItem.App && it.packageName == app.packageName) ||
-                                            (it is DesktopItem.Folder && app.packageName in it.apps)
-                                    } || app.packageName in desktop.dock
-                                    if (!onDesktop) {
-                                        placeOnPage(app.packageName, currentPage)
-                                        showAll = false
-                                        search = ""
-                                    }
-                                }
-                            ) {
-                                launchApp(context, app.packageName)
                             }
                         }
                     }
@@ -796,7 +809,18 @@ fun createFolder(packageName: String) {
                     HorizontalPager(
                         state = pagerState,
                         userScrollEnabled = draggedPackage == null && draggedFolder == null,
-                        modifier = Modifier.weight(1f).fillMaxHeight()
+                        modifier = Modifier.weight(1f).fillMaxHeight().pointerInput(Unit) {
+                            var pulled = 0f
+                            detectVerticalDragGestures(
+                                onDragStart = { pulled = 0f },
+                                onDragEnd = {
+                                    if (pulled > 120f && !editing) showAll = true
+                                }
+                            ) { change, amount ->
+                                change.consume()
+                                pulled += amount
+                            }
+                        }
                     ) { pageIndex ->
                         val items = desktop.pages.getOrNull(pageIndex).orEmpty()
                         val pageSlots = (
