@@ -31,7 +31,8 @@ sealed class DesktopItem {
 
 data class DesktopState(
     val pages: List<List<DesktopItem>> = emptyList(),
-    val dock: List<String> = emptyList()
+    val dock: List<String> = emptyList(),
+    val hidden: List<String> = emptyList()
 )
 
 object DesktopStore {
@@ -119,6 +120,7 @@ object DesktopStore {
         }
 
         root.put("dock", dockArray)
+        root.put("hidden", JSONArray(state.hidden))
 
         return root.toString()
     }
@@ -206,9 +208,16 @@ object DesktopStore {
                 }
             }
 
+            val hiddenArray =
+                root.optJSONArray("hidden") ?: JSONArray()
+            val hidden = (0 until hiddenArray.length())
+                .map { hiddenArray.optString(it) }
+                .filter { it.isNotBlank() }
+
             DesktopState(
                 pages = pages,
-                dock = dock
+                dock = dock,
+                hidden = hidden
             )
 
         } catch (_: Exception) {

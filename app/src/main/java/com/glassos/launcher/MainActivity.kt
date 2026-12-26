@@ -1,12 +1,28 @@
 package com.glassos.launcher
 
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.AdaptiveIconDrawable
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -51,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -66,14 +83,24 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        window.statusBarColor = android.graphics.Color.TRANSPARENT
-        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
 
+        // Обои и окно под строкой состояния и вырезом камеры
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS)
         @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility =
-            android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-            android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-            android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.also {
+                it.layoutInDisplayCutoutMode =
+                    if (android.os.Build.VERSION.SDK_INT >= 30)
+                        android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    else android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
 
         setContent {
             GlassOSScreen(this)
@@ -104,6 +131,27 @@ fun loadApps(context: Context): List<AppEntry> {
 }
 
 fun drawableToBitmap(drawable: Drawable): Bitmap {
+    if (drawable is AdaptiveIconDrawable) {
+        val result = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(result)
+        listOfNotNull(drawable.background, drawable.foreground).forEach {
+            it.setBounds(-48, -48, 240, 240)
+            it.draw(canvas)
+        }
+        return result
+    }
+    val probe = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
+    drawable.setBounds(0, 0, 192, 192)
+    drawable.draw(Canvas(probe))
+    if (android.graphics.Color.alpha(probe.getPixel(20, 20)) < 40) {
+        val tile = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(tile)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        drawable.setBounds(14, 14, 178, 178)
+        drawable.draw(canvas)
+        return tile
+    }
+
     val width = drawable.intrinsicWidth.coerceIn(1, 192)
     val height = drawable.intrinsicHeight.coerceIn(1, 192)
     val bitmap = Bitmap.createBitmap(
@@ -180,6 +228,26 @@ val cellBounds = remember { mutableStateMapOf<Int, Rect>() }
         mutableStateOf("")
     }
 
+    // Часы обновляются каждую секунду
+    var now by remember { mutableStateOf(Date()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = Date()
+            delay(1000)
+        }
+    }
+
+    // Кнопка «Назад» закрывает список или режим редактирования
+    BackHandler {
+        if (showAll) {
+            showAll = false
+            search = ""
+        } else if (editing) {
+            editing = false
+            selectedPackage = null
+        }
+    }
+
     // Загружаем сохранённое расположение
     LaunchedEffect(apps) {
         val saved = DesktopStore.load(context)
@@ -208,7 +276,7 @@ val cellBounds = remember { mutableStateMapOf<Int, Rect>() }
 
         if (validPages.isEmpty()) {
             apps.map { it.packageName }
-                .chunked(20)
+                .chunked(24)
                 .forEach { chunk ->
                     validPages.add(
                         chunk.map { DesktopItem.App(it) }
@@ -229,12 +297,12 @@ val cellBounds = remember { mutableStateMapOf<Int, Rect>() }
 
             val missing = apps
                 .map { it.packageName }
-                .filter { it !in existing }
+                .filter { it !in existing && it !in saved.hidden && it !in saved.dock }
 
             missing.forEach { packageName ->
                 val last = validPages.last().toMutableList()
 
-                if (last.size >= 20) {
+                if (last.size >= 24) {
                     validPages.add(
                         listOf(DesktopItem.App(packageName))
                     )
@@ -250,11 +318,18 @@ val cellBounds = remember { mutableStateMapOf<Int, Rect>() }
             .distinct()
             .take(4)
 
+        val dockNow = validDock.ifEmpty { apps.take(4).map { it.packageName } }
+
         desktop = DesktopState(
-            pages = validPages,
-            dock = if (validDock.isEmpty()) {
-                apps.take(4).map { it.packageName }
-            } else validDock
+            hidden = saved.hidden,
+            pages = validPages.map { page ->
+                page.map {
+                    if (it is DesktopItem.App && it.packageName in dockNow)
+                        DesktopItem.Empty
+                    else it
+                }
+            },
+            dock = dockNow
         )
 
         initialized = true
@@ -385,11 +460,117 @@ fun createFolder(packageName: String) {
     updatePages(pages)
     selectedPackage = null
 }
+    var removeBounds by remember { mutableStateOf<Rect?>(null) }
+    var leftBounds by remember { mutableStateOf<Rect?>(null) }
+    var rightBounds by remember { mutableStateOf<Rect?>(null) }
+
+    fun removeFromDesktop(packageName: String) {
+        desktop = desktop.copy(
+            pages = desktop.pages.map { page ->
+                page.map {
+                    if (it is DesktopItem.App && it.packageName == packageName)
+                        DesktopItem.Empty
+                    else it
+                }
+            },
+            hidden = (desktop.hidden + packageName).distinct()
+        )
+        selectedPackage = null
+    }
+
+    // Ставит приложение в первую свободную ячейку страницы
+    fun placeOnPage(packageName: String, pageIndex: Int) {
+        val pages = desktop.pages.map { page ->
+            page.map {
+                if (it is DesktopItem.App && it.packageName == packageName)
+                    DesktopItem.Empty
+                else it
+            }.toMutableList()
+        }.toMutableList()
+
+        while (pages.size <= pageIndex) pages.add(mutableListOf())
+
+        var index = pageIndex
+        while (true) {
+            if (index == pages.size) pages.add(mutableListOf())
+            val page = pages[index]
+            while (page.size < 24) page.add(DesktopItem.Empty)
+            val free = page.indexOf(DesktopItem.Empty)
+            if (free >= 0) {
+                page[free] = DesktopItem.App(packageName)
+                break
+            }
+            index++
+        }
+
+        desktop = desktop.copy(
+            pages = pages,
+            hidden = desktop.hidden - packageName,
+            dock = desktop.dock - packageName
+        )
+        currentPage = index
+        selectedPackage = null
+    }
+
+    var dockBounds by remember { mutableStateOf<Rect?>(null) }
+
+    // Кладёт в док; если мест нет, меняет местами с той, на которую навели
+    fun moveToDock(packageName: String, x: Float) {
+        val bounds = dockBounds ?: return
+        val dock = desktop.dock.toMutableList()
+        var replaced: String? = null
+        val slot = ((x - bounds.left) / bounds.width * 4).toInt().coerceIn(0, 3)
+        if (dock.size < 4) {
+            dock.add(minOf(slot, dock.size), packageName)
+        } else {
+            replaced = dock[slot]
+            dock[slot] = packageName
+        }
+        desktop = desktop.copy(
+            dock = dock,
+            pages = desktop.pages.map { page ->
+                page.map {
+                    if (it is DesktopItem.App && it.packageName == packageName) {
+                        val old = replaced
+                        if (old != null) DesktopItem.App(old) else DesktopItem.Empty
+                    } else it
+                }
+            }
+        )
+        selectedPackage = null
+    }
+
+    var screenSize by remember { mutableStateOf(IntSize.Zero) }
+    var wallpaper by remember { mutableStateOf<Wallpaper?>(null) }
+    var wallpaperVersion by remember { mutableIntStateOf(0) }
+    LaunchedEffect(wallpaperVersion) {
+        wallpaper = withContext(Dispatchers.IO) { loadWallpaper(context) }
+    }
+    val pickWallpaper = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) scope.launch {
+            withContext(Dispatchers.IO) { saveWallpaper(context, uri) }
+            wallpaperVersion++
+        }
+    }
+
     Box(
         modifier = Modifier
+            .onSizeChanged { screenSize = it }
             .fillMaxSize()
-            .background(background)
+            .background(if (showAll) Color(0x99000000) else Color.Transparent)
     ) {
+        wallpaper?.let {
+            Image(
+                bitmap = if (showAll) it.blurred else it.sharp,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (showAll) Box(Modifier.fillMaxSize().background(Color(0x66000000)))
+        }
+
         if (showAll) {
             Column(
                 modifier = Modifier
@@ -503,7 +684,20 @@ fun createFolder(packageName: String) {
                             filtered,
                             key = { it.packageName }
                         ) { app ->
-                            AppIcon(app) {
+                            AppIcon(
+                                app = app,
+                                onLongPress = {
+                                    val onDesktop = desktop.pages.flatten().any {
+                                        (it is DesktopItem.App && it.packageName == app.packageName) ||
+                                            (it is DesktopItem.Folder && app.packageName in it.apps)
+                                    } || app.packageName in desktop.dock
+                                    if (!onDesktop) {
+                                        placeOnPage(app.packageName, currentPage)
+                                        showAll = false
+                                        search = ""
+                                    }
+                                }
+                            ) {
                                 launchApp(context, app.packageName)
                             }
                         }
@@ -516,43 +710,10 @@ fun createFolder(packageName: String) {
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
-                    .padding(horizontal = 20.dp),
+                    .padding(horizontal = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Spacer(Modifier.height(38.dp))
-
-                Text(
-                    SimpleDateFormat(
-                        "HH:mm",
-                        Locale.getDefault()
-                    ).format(Date()),
-                    fontSize = 76.sp,
-                    fontWeight = FontWeight.Light,
-                    color = Color.White
-                )
-
-                Text(
-                    SimpleDateFormat(
-                        "EEEE, d MMMM",
-                        Locale("ru")
-                    ).format(Date()).replaceFirstChar {
-                        it.uppercase()
-                    },
-                    fontSize = 16.sp,
-                    color = Color.White.copy(alpha = 0.8f)
-                )
-
-                Spacer(Modifier.height(26.dp))
-
-                Row(
-                    horizontalArrangement =
-                        Arrangement.spacedBy(12.dp)
-                ) {
-                    GlassCard("ПОГОДА", "21°")
-                    GlassCard("КАЛЕНДАРЬ", "Сегодня")
-                }
-
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
 
                 Row(
                     modifier = Modifier
@@ -562,40 +723,48 @@ fun createFolder(packageName: String) {
                         Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        "‹",
-                        color = Color.White,
-                        fontSize = 28.sp,
-                        modifier = Modifier.pointerInput(currentPage) {
-                            detectTapGestures {
-                                currentPage =
-                                    (currentPage - 1).coerceAtLeast(0)
-                            }
-                        }
+                    Box(
+                        Modifier.width(16.dp).fillMaxHeight()
+                            .onGloballyPositioned { leftBounds = it.boundsInRoot() }
                     )
 
                     val pageSlots = (
-                        pageApps + List((20 - pageApps.size).coerceAtLeast(0)) {
+                        pageApps + List((24 - pageApps.size).coerceAtLeast(0)) {
                             DesktopItem.Empty
                         }
-                    ).take(20)
+                    ).take(24)
 
+                    var swipe by remember { mutableFloatStateOf(0f) }
                     Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.Center
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .pointerInput(Unit) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { swipe = 0f },
+                                    onDragEnd = {
+                                        val last = maxOf(3, desktop.pages.size) - 1
+                                        if (swipe < -120f) currentPage = minOf(currentPage + 1, last)
+                                        if (swipe > 120f) currentPage = maxOf(currentPage - 1, 0)
+                                    }
+                                ) { change, amount ->
+                                    change.consume()
+                                    swipe += amount
+                                }
+                            }
                     ) {
-                        pageSlots.chunked(5).forEachIndexed { rowIndex, rowItems ->
+                        pageSlots.chunked(4).forEachIndexed { rowIndex, rowItems ->
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth().weight(1f),
                                 horizontalArrangement = Arrangement.Start
                             ) {
                                 rowItems.forEachIndexed { columnIndex, item ->
-                                    val slotIndex = rowIndex * 5 + columnIndex
+                                    val slotIndex = rowIndex * 4 + columnIndex
 
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(92.dp)
+                                            .fillMaxHeight()
                                             .onGloballyPositioned { coordinates ->
                                                 cellBounds[slotIndex] =
                                                     coordinates.boundsInRoot()
@@ -634,7 +803,26 @@ fun createFolder(packageName: String) {
                                                             val source = draggedPackage
                                                             val point = dragPosition
 
+                                                            var handled = false
                                                             if (source != null && point != null) {
+                                                                val left = leftBounds
+                                                                val right = rightBounds
+                                                                if (dockBounds?.contains(point) == true) {
+                                                                    moveToDock(source, point.x)
+                                                                    handled = true
+                                                                } else if (removeBounds?.contains(point) == true) {
+                                                                    removeFromDesktop(source)
+                                                                    handled = true
+                                                                } else if (left != null && point.x <= left.right) {
+                                                                    if (currentPage > 0) placeOnPage(source, currentPage - 1)
+                                                                    handled = true
+                                                                } else if (right != null && point.x >= right.left) {
+                                                                    placeOnPage(source, currentPage + 1)
+                                                                    handled = true
+                                                                }
+                                                            }
+
+                                                            if (!handled && source != null && point != null) {
                                                                 val targetSlot = cellBounds.entries
                                                                     .firstOrNull { it.value.contains(point) }
                                                                     ?.key
@@ -647,7 +835,7 @@ fun createFolder(packageName: String) {
                                                                     val page = pages.getOrNull(currentPage)
 
                                                                     if (page != null) {
-                                                                        while (page.size < 20) {
+                                                                        while (page.size < 24) {
                                                                             page.add(DesktopItem.Empty)
                                                                         }
 
@@ -672,7 +860,14 @@ fun createFolder(packageName: String) {
                                                                                     createFolder(target.packageName)
                                                                                 }
 
-                                                                                is DesktopItem.Folder -> Unit
+                                                                                is DesktopItem.Folder -> {
+                                                                                    page[targetSlot] = target.copy(
+                                                                                        apps = (target.apps + source).distinct()
+                                                                                    )
+                                                                                    page[sourceSlot] = DesktopItem.Empty
+                                                                                    updatePages(pages)
+                                                                                    selectedPackage = null
+                                                                                }
                                                                             }
                                                                         }
                                                                     }
@@ -700,6 +895,7 @@ fun createFolder(packageName: String) {
                                             is DesktopItem.Folder -> {
                                                 FolderTile(
                                                     item,
+                                                    icons = item.apps.take(9).mapNotNull { appMap[it] },
                                                     onClick = {
                                                         openedFolder = item
                                                     },
@@ -717,17 +913,9 @@ fun createFolder(packageName: String) {
                             }
                         }
                     }
-                    Text(
-                        "›",
-                        color = Color.White,
-                        fontSize = 28.sp,
-                        modifier = Modifier.pointerInput(currentPage) {
-                            detectTapGestures {
-                                currentPage =
-                                    (currentPage + 1)
-                                        .coerceAtMost(pageCount - 1)
-                            }
-                        }
+                    Box(
+                        Modifier.width(16.dp).fillMaxHeight()
+                            .onGloballyPositioned { rightBounds = it.boundsInRoot() }
                     )
                 }
 
@@ -756,7 +944,7 @@ fun createFolder(packageName: String) {
 
                 if (!editing) {
                     Text(
-                        "Все приложения  ›",
+                        "⌕ Поиск",
                         color = Color.White,
                         fontSize = 14.sp,
                         modifier = Modifier
@@ -765,17 +953,35 @@ fun createFolder(packageName: String) {
                                     showAll = true
                                 }
                             }
+                            .glass(wallpaper, screenSize, CircleShape)
+                            .padding(horizontal = 16.dp, vertical = 7.dp)
+                    )
+                } else {
+                    Text(
+                        "Готово",
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .pointerInput(Unit) {
+                                detectTapGestures {
+                                    editing = false
+                                    selectedPackage = null
+                                }
+                            }
                             .padding(8.dp)
                     )
                 }
 
+                Spacer(Modifier.height(10.dp))
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(
-                            Color.White.copy(alpha = 0.20f),
-                            RoundedCornerShape(30.dp)
-                        )
+                        .onGloballyPositioned { dockBounds = it.boundsInRoot() }
+                        .padding(horizontal = 8.dp)
+                        .glass(wallpaper, screenSize, RoundedCornerShape(36.dp))
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(36.dp))
                         .padding(
                             horizontal = 10.dp,
                             vertical = 14.dp
@@ -786,7 +992,11 @@ fun createFolder(packageName: String) {
                 ) {
                     desktop.dock.forEach { packageName ->
                         appMap[packageName]?.let { app ->
-                            AppIcon(app, compact = true) {
+                            AppIcon(
+                                app = app,
+                                compact = true,
+                                onLongPress = { placeOnPage(packageName, currentPage) }
+                            ) {
                                 launchApp(context, packageName)
                             }
                         }
@@ -794,17 +1004,47 @@ fun createFolder(packageName: String) {
                 }
 
                 Spacer(Modifier.height(10.dp))
-
-                Text(
-                    "GLASSOS • LIQUID GLASS",
-                    color = Color.White.copy(alpha = 0.65f),
-                    fontSize = 10.sp,
-                    letterSpacing = 2.sp
-                )
-
-                Spacer(Modifier.height(6.dp))
             }
         }
+        if (editing && draggedPackage == null && !showAll) {
+            Text(
+                "Обои",
+                color = Color.White,
+                fontSize = 14.sp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(end = 16.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures {
+                            pickWallpaper.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        }
+                    }
+                    .glass(wallpaper, screenSize, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            )
+        }
+
+        // Зона удаления со стола
+        if (draggedPackage != null) {
+            Text(
+                "✕  Убрать со стола",
+                color = Color.White,
+                fontSize = 16.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+                    .fillMaxWidth()
+                    .onGloballyPositioned { removeBounds = it.boundsInRoot() }
+                    .background(Color(0xCCB3261E), RoundedCornerShape(24.dp))
+                    .padding(22.dp)
+            )
+        }
+
         // Плавающая иконка во время перетаскивания
         draggedPackage?.let { packageName ->
             val position = dragPosition
@@ -841,7 +1081,7 @@ fun createFolder(packageName: String) {
                         Image(
                             bitmap = bitmap,
                             contentDescription = app.name,
-                            modifier = Modifier.size(48.dp)
+                            modifier = Modifier.size(60.dp).clip(RoundedCornerShape(15.dp))
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
@@ -863,19 +1103,18 @@ fun createFolder(packageName: String) {
     openedFolder?.let { folder ->
         AlertDialog(
             onDismissRequest = { openedFolder = null },
+            containerColor = Color(0xE62E3A5C),
+            titleContentColor = Color.White,
             title = { Text(folder.name) },
             text = {
-                Column {
-                    folder.apps.forEach { packageName ->
-                        val app = appMap[packageName]
-                        if (app != null) {
-                            TextButton(
-                                onClick = {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    folder.apps.mapNotNull { appMap[it] }.chunked(3).forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { app ->
+                                AppIcon(app) {
                                     openedFolder = null
-                                    launchApp(context, packageName)
+                                    launchApp(context, app.packageName)
                                 }
-                            ) {
-                                Text(app.name)
                             }
                         }
                     }
@@ -990,21 +1229,13 @@ fun AppIcon(
 
     Column(
         modifier = Modifier
-            .width(if (compact) 58.dp else 68.dp)
+            .width(if (compact) 64.dp else 76.dp)
             .background(
                 if (selected)
                     Color.White.copy(alpha = 0.25f)
                 else Color.Transparent,
                 RoundedCornerShape(12.dp)
             )
-            .graphicsLayer {
-                scaleX = iconScale
-                scaleY = iconScale
-                rotationZ = if (editing && !selected) wiggle else 0f
-                translationY = if (selected) -7.dp.toPx() else 0f
-                shadowElevation = if (selected) 18.dp.toPx() else 0f
-                alpha = if (dragging) 0f else 1f
-            }
             .onGloballyPositioned { coordinates ->
                 if (!compact) onPositioned(coordinates.boundsInRoot())
             }
@@ -1013,14 +1244,20 @@ fun AppIcon(
                     val down = awaitFirstDown(requireUnconsumed = false)
 
                     if (compact) {
-                        if (waitForUpOrCancellation() != null) {
-                            onClick()
+                        val released = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                            waitForUpOrCancellation() != null
                         }
+                        if (released == null) onLongPress()
+                        else if (released) onClick()
                     } else {
                         val longPress = awaitLongPressOrCancellation(down.id)
 
                         if (longPress == null) {
-                            onClick()
+                            // свайп не должен открывать приложение
+                            val up = currentEvent.changes.firstOrNull { it.id == down.id }
+                            if (up != null && !up.pressed && !up.isConsumed &&
+                                (up.position - down.position).getDistance() < viewConfiguration.touchSlop * 2
+                            ) onClick()
                         } else {
                             onLongPress()
                             onDragStart(longPress.position)
@@ -1035,15 +1272,21 @@ fun AppIcon(
                         }
                     }
                 }
+            }
+            .graphicsLayer {
+                scaleX = iconScale
+                scaleY = iconScale
+                rotationZ = if (editing && !selected) wiggle else 0f
+                translationY = if (selected) -7.dp.toPx() else 0f
+                shadowElevation = if (selected) 18.dp.toPx() else 0f
+                alpha = if (dragging) 0f else 1f
             },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Image(
             bitmap = bitmap,
             contentDescription = app.name,
-            modifier = Modifier.size(
-                if (compact) 42.dp else 48.dp
-            )
+            modifier = Modifier.size(60.dp).clip(RoundedCornerShape(15.dp))
         )
 
         if (!compact) {
@@ -1052,10 +1295,17 @@ fun AppIcon(
             Text(
                 app.name,
                 color = Color.White,
-                fontSize = 10.sp,
-                maxLines = 2,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
-                lineHeight = 12.sp
+                style = androidx.compose.ui.text.TextStyle(
+                    shadow = androidx.compose.ui.graphics.Shadow(
+                        color = Color.Black.copy(alpha = 0.6f),
+                        offset = Offset(0f, 2f),
+                        blurRadius = 6f
+                    )
+                )
             )
 
             if (editing && selected) {
@@ -1072,6 +1322,7 @@ fun AppIcon(
 @Composable
 fun FolderTile(
     folder: DesktopItem.Folder,
+    icons: List<AppEntry>,
     onClick: () -> Unit,
     onLongPress: () -> Unit
 ) {
@@ -1086,20 +1337,23 @@ fun FolderTile(
             },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .size(48.dp)
-                .background(
-                    Color.White.copy(alpha = 0.22f),
-                    RoundedCornerShape(13.dp)
-                ),
-            contentAlignment = Alignment.Center
+                .size(60.dp)
+                .background(Color.White.copy(alpha = 0.25f), RoundedCornerShape(15.dp))
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Text(
-                "▦",
-                color = Color.White,
-                fontSize = 30.sp
-            )
+            icons.chunked(3).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    row.forEach { app ->
+                        val mini = remember(app.packageName) {
+                            drawableToBitmap(app.icon).asImageBitmap()
+                        }
+                        Image(mini, app.name, Modifier.size(14.dp).clip(RoundedCornerShape(4.dp)))
+                    }
+                }
+            }
         }
 
         Spacer(Modifier.height(6.dp))

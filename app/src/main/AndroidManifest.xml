@@ -10,7 +10,7 @@
     <application
         android:label="GlassOS"
         android:allowBackup="false"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@android:style/Theme.Wallpaper.NoTitleBar">
 
         <activity
             android:name=".MainActivity"
