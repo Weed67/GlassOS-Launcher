@@ -517,6 +517,51 @@ fun createFolder(packageName: String) {
     }
 
     var dockBounds by remember { mutableStateOf<Rect?>(null) }
+    var draggedFolder by remember { mutableStateOf<DesktopItem.Folder?>(null) }
+
+    // Переносит папку: в ячейку этой страницы (обмен) или за край на соседнюю
+    fun dropFolder(id: String, point: Offset) {
+        val pages = desktop.pages.map { it.toMutableList() }.toMutableList()
+        val from = pages.indexOfFirst { page ->
+            page.any { it is DesktopItem.Folder && it.id == id }
+        }
+        if (from < 0) return
+        val fromSlot = pages[from].indexOfFirst { it is DesktopItem.Folder && it.id == id }
+        val folder = pages[from][fromSlot]
+
+        val left = leftBounds
+        val right = rightBounds
+        var target = when {
+            left != null && point.x <= left.right -> currentPage - 1
+            right != null && point.x >= right.left -> currentPage + 1
+            else -> currentPage
+        }
+        if (target < 0) return
+
+        if (target == from) {
+            val slot = cellBounds.entries
+                .firstOrNull { it.value.contains(point) }?.key ?: return
+            val page = pages[from]
+            while (page.size < 24) page.add(DesktopItem.Empty)
+            page[fromSlot] = page[slot]
+            page[slot] = folder
+        } else {
+            while (true) {
+                while (pages.size <= target) pages.add(mutableListOf())
+                val page = pages[target]
+                while (page.size < 24) page.add(DesktopItem.Empty)
+                val free = page.indexOf(DesktopItem.Empty)
+                if (free >= 0) {
+                    page[free] = folder
+                    pages[from][fromSlot] = DesktopItem.Empty
+                    break
+                }
+                target++
+            }
+            currentPage = target
+        }
+        updatePages(pages)
+    }
 
     // Кладёт в док; если мест нет, меняет местами с той, на которую навели
     fun moveToDock(packageName: String, x: Float) {
@@ -750,7 +795,7 @@ fun createFolder(packageName: String) {
 
                     HorizontalPager(
                         state = pagerState,
-                        userScrollEnabled = draggedPackage == null,
+                        userScrollEnabled = draggedPackage == null && draggedFolder == null,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     ) { pageIndex ->
                         val items = desktop.pages.getOrNull(pageIndex).orEmpty()
@@ -904,12 +949,22 @@ fun createFolder(packageName: String) {
                                                 FolderTile(
                                                     item,
                                                     icons = item.apps.take(9).mapNotNull { appMap[it] },
-                                                    onClick = {
-                                                        openedFolder = item
+                                                    dragging = draggedFolder?.id == item.id,
+                                                    onClick = { openedFolder = item },
+                                                    onDragStart = { point ->
+                                                        editing = true
+                                                        selectedPackage = null
+                                                        draggedFolder = item
+                                                        dragPosition = point
                                                     },
-                                                    onLongPress = {
-                                                        renameFolder = item
-                                                        folderName = item.name
+                                                    onDrag = { delta ->
+                                                        dragPosition =
+                                                            (dragPosition ?: Offset.Zero) + delta
+                                                    },
+                                                    onDragEnd = {
+                                                        dragPosition?.let { dropFolder(item.id, it) }
+                                                        draggedFolder = null
+                                                        dragPosition = null
                                                     }
                                                 )
                                             }
@@ -1106,6 +1161,27 @@ fun createFolder(packageName: String) {
             }
         }
 
+    }
+
+    // Папка под пальцем
+    draggedFolder?.let { folder ->
+        dragPosition?.let { position ->
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (position.x - 34.dp.toPx()).roundToInt(),
+                            (position.y - 34.dp.toPx()).roundToInt()
+                        )
+                    }
+                    .graphicsLayer {
+                        scaleX = 1.12f
+                        scaleY = 1.12f
+                    }
+            ) {
+                FolderTile(folder, icons = folder.apps.take(9).mapNotNull { appMap[it] })
+            }
+        }
     }
 
     // Окно папки (iOS-папка)
@@ -1374,17 +1450,44 @@ fun AppIcon(
 fun FolderTile(
     folder: DesktopItem.Folder,
     icons: List<AppEntry>,
-    onClick: () -> Unit,
-    onLongPress: () -> Unit
+    dragging: Boolean = false,
+    onClick: () -> Unit = {},
+    onDragStart: (Offset) -> Unit = {},
+    onDrag: (Offset) -> Unit = {},
+    onDragEnd: () -> Unit = {}
 ) {
+    val click by rememberUpdatedState(onClick)
+    val start by rememberUpdatedState(onDragStart)
+    val move by rememberUpdatedState(onDrag)
+    val end by rememberUpdatedState(onDragEnd)
+    var topLeft by remember { mutableStateOf(Offset.Zero) }
+
     Column(
         modifier = Modifier
             .width(68.dp)
+            .graphicsLayer { alpha = if (dragging) 0f else 1f }
+            .onGloballyPositioned { topLeft = it.boundsInRoot().topLeft }
             .pointerInput(folder.id) {
-                detectTapGestures(
-                    onTap = { onClick() },
-                    onLongPress = { onLongPress() }
-                )
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val longPress = awaitLongPressOrCancellation(down.id)
+
+                    if (longPress == null) {
+                        // свайп не должен открывать папку
+                        val up = currentEvent.changes.firstOrNull { it.id == down.id }
+                        if (up != null && !up.pressed && !up.isConsumed &&
+                            (up.position - down.position).getDistance() < viewConfiguration.touchSlop * 2
+                        ) click()
+                    } else {
+                        start(topLeft + longPress.position)
+                        drag(longPress.id) { change ->
+                            val delta = change.positionChange()
+                            change.consume()
+                            move(delta)
+                        }
+                        end()
+                    }
+                }
             },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
