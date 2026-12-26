@@ -851,7 +851,15 @@ fun createFolder(packageName: String) {
                         ).take(24)
 
                         Column(modifier = Modifier.fillMaxSize()) {
-                        pageSlots.chunked(4).forEachIndexed { rowIndex, rowItems ->
+                        // часы на первой странице, пока в ней свободны два нижних ряда
+                        val widget = pageIndex == 0 && pageSlots.drop(16).all { it is DesktopItem.Empty }
+                        if (widget) {
+                            SideEffect {
+                                if (pagerState.currentPage == 0) (16..23).forEach { cellBounds.remove(it) }
+                            }
+                            ClockWidget(now, Modifier.weight(2f))
+                        }
+                        pageSlots.take(if (widget) 16 else 24).chunked(4).forEachIndexed { rowIndex, rowItems ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().weight(1f),
                                 horizontalArrangement = Arrangement.Start
@@ -1774,5 +1782,35 @@ fun AppLibrary(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun ClockWidget(now: Date, modifier: Modifier = Modifier) {
+    val russian = Locale("ru")
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .clip(RoundedCornerShape(30.dp))
+            .background(Color.White.copy(alpha = 0.18f))
+            .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(30.dp)),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            SimpleDateFormat("EEEE, d MMMM", russian).format(now)
+                .replaceFirstChar { it.uppercase() },
+            color = Color.White.copy(alpha = 0.85f),
+            fontSize = 17.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            SimpleDateFormat("HH:mm", russian).format(now),
+            color = Color.White,
+            fontSize = 72.sp,
+            lineHeight = 76.sp,
+            fontWeight = FontWeight.Light
+        )
     }
 }
