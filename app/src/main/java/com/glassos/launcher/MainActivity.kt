@@ -15,6 +15,8 @@ import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.AdaptiveIconDrawable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -1106,17 +1108,77 @@ fun createFolder(packageName: String) {
 
     }
 
-    // Окно папки
+    // Окно папки (iOS-папка)
     openedFolder?.let { folder ->
-        AlertDialog(
-            onDismissRequest = { openedFolder = null },
-            containerColor = Color(0xE62E3A5C),
-            titleContentColor = Color.White,
-            title = { Text(folder.name) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        BackHandler { openedFolder = null }
+
+        var shown by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { shown = true }
+        val progress by animateFloatAsState(
+            targetValue = if (shown) 1f else 0f,
+            animationSpec = spring(dampingRatio = 0.75f, stiffness = 380f),
+            label = "folder-open"
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = progress.coerceIn(0f, 1f) }
+                .background(Color(0xF0101A38))
+                .pointerInput(Unit) {
+                    detectTapGestures { openedFolder = null }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            wallpaper?.let {
+                Image(
+                    bitmap = it.blurred,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(Modifier.fillMaxSize().background(Color(0x66000000)))
+            }
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                // тап по названию переименовывает
+                Text(
+                    folder.name,
+                    color = Color.White,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .pointerInput(folder.id) {
+                            detectTapGestures {
+                                renameFolder = folder
+                                folderName = folder.name
+                                openedFolder = null
+                            }
+                        }
+                        .padding(16.dp)
+                )
+
+                Column(
+                    modifier = Modifier
+                        .graphicsLayer {
+                            scaleX = 0.6f + 0.4f * progress
+                            scaleY = 0.6f + 0.4f * progress
+                        }
+                        .width(300.dp)
+                        .clip(RoundedCornerShape(40.dp))
+                        .background(Color.White.copy(alpha = 0.18f))
+                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(40.dp))
+                        .pointerInput(Unit) { detectTapGestures { } }
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 24.dp, horizontal = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                ) {
                     folder.apps.mapNotNull { appMap[it] }.chunked(3).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(18.dp)
+                        ) {
                             row.forEach { app ->
                                 AppIcon(app) {
                                     openedFolder = null
@@ -1126,26 +1188,8 @@ fun createFolder(packageName: String) {
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        renameFolder = folder
-                        folderName = folder.name
-                        openedFolder = null
-                    }
-                ) {
-                    Text("Переименовать")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { openedFolder = null }
-                ) {
-                    Text("Закрыть")
-                }
             }
-        )
+        }
     }
 
     // Переименование папки
