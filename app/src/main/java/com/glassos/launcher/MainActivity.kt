@@ -1065,6 +1065,7 @@ fun createFolder(packageName: String) {
                                     showAll = true
                                 }
                             }
+                            .graphicsLayer { alpha = if (currentPage >= maxOf(3, desktop.pages.size)) 0f else 1f }
                             .glass(wallpaper, screenSize, CircleShape)
                             .padding(horizontal = 16.dp, vertical = 7.dp)
                     )
@@ -1619,6 +1620,8 @@ fun categoryOf(context: Context, pkg: String): String {
     }
     return when {
         has("bank", "sber", "tinkoff", "alfa", "vtb", "pay", "wallet", "kviku") -> "Финансы"
+        has("drive2") -> "Транспорт"
+        has("chrome", "browser") -> "Утилиты"
         has("ozon", "wildberries", "avito", "aliexpress", "market", "shop") -> "Покупки"
         has("telegram", "whatsapp", "vkontakte", "messag", "oneme", "dialer", "contacts", "mail") -> "Общение"
         system == android.content.pm.ApplicationInfo.CATEGORY_SOCIAL -> "Общение"
