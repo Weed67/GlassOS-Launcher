@@ -834,6 +834,7 @@ fun createFolder(packageName: String) {
                                                         dragging = draggedPackage == app.packageName,
                                                         editing = editing,
                                                         selected = selectedPackage == app.packageName,
+                                                        onRemove = { removeFromDesktop(app.packageName) },
                                                         onLongPress = {
                                                             editing = true
                                                             selectedPackage = app.packageName
@@ -929,17 +930,10 @@ fun createFolder(packageName: String) {
 
                                                             draggedPackage = null
                                                             dragPosition = null
+                                                            selectedPackage = null // чистый режим редактирования
                                                         },
                                                         onClick = {
-                                                            if (editing) {
-                                                                if (selectedPackage == null) {
-                                                                    selectedPackage = app.packageName
-                                                                } else {
-                                                                    createFolder(app.packageName)
-                                                                }
-                                                            } else {
-                                                                launchApp(context, app.packageName)
-                                                            }
+                                                            if (!editing) launchApp(context, app.packageName)
                                                         }
                                                     )
                                                 }
@@ -950,6 +944,7 @@ fun createFolder(packageName: String) {
                                                     item,
                                                     icons = item.apps.take(9).mapNotNull { appMap[it] },
                                                     dragging = draggedFolder?.id == item.id,
+                                                    wiggling = editing,
                                                     onClick = { openedFolder = item },
                                                     onDragStart = { point ->
                                                         editing = true
@@ -1076,9 +1071,9 @@ fun createFolder(packageName: String) {
                 color = Color.White,
                 fontSize = 14.sp,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(end = 16.dp)
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 16.dp, bottom = 112.dp)
                     .pointerInput(Unit) {
                         detectTapGestures {
                             pickWallpaper.launch(
@@ -1088,24 +1083,6 @@ fun createFolder(packageName: String) {
                     }
                     .glass(wallpaper, screenSize, CircleShape)
                     .padding(horizontal = 14.dp, vertical = 6.dp)
-            )
-        }
-
-        // Зона удаления со стола
-        if (draggedPackage != null) {
-            Text(
-                "✕  Убрать со стола",
-                color = Color.White,
-                fontSize = 16.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(16.dp)
-                    .fillMaxWidth()
-                    .onGloballyPositioned { removeBounds = it.boundsInRoot() }
-                    .background(Color(0xCCB3261E), RoundedCornerShape(24.dp))
-                    .padding(22.dp)
             )
         }
 
@@ -1131,12 +1108,7 @@ fun createFolder(packageName: String) {
                         .graphicsLayer {
                             scaleX = 1.12f
                             scaleY = 1.12f
-                            shadowElevation = 22.dp.toPx()
-                        }
-                        .background(
-                            Color.White.copy(alpha = 0.18f),
-                            RoundedCornerShape(14.dp)
-                        ),
+                        },
                     contentAlignment = Alignment.TopCenter
                 ) {
                     Column(
@@ -1328,8 +1300,10 @@ fun AppIcon(
     onDragStart: (Offset) -> Unit = {},
     onDrag: (Offset) -> Unit = {},
     onDragEnd: () -> Unit = {},
+    onRemove: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
+    val remove by rememberUpdatedState(onRemove)
     val bitmap = remember(app.packageName) {
         drawableToBitmap(app.icon).asImageBitmap()
     }
@@ -1357,12 +1331,6 @@ fun AppIcon(
     Column(
         modifier = Modifier
             .width(if (compact) 64.dp else 76.dp)
-            .background(
-                if (selected)
-                    Color.White.copy(alpha = 0.25f)
-                else Color.Transparent,
-                RoundedCornerShape(12.dp)
-            )
             .onGloballyPositioned { coordinates ->
                 if (!compact) onPositioned(coordinates.boundsInRoot())
             }
@@ -1410,11 +1378,30 @@ fun AppIcon(
             },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = app.name,
-            modifier = Modifier.size(60.dp).clip(RoundedCornerShape(15.dp))
-        )
+        Box {
+            Image(
+                bitmap = bitmap,
+                contentDescription = app.name,
+                modifier = Modifier.size(60.dp).clip(RoundedCornerShape(15.dp))
+            )
+
+            // значок «−» в режиме редактирования
+            if (editing && onRemove != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .offset(x = (-7).dp, y = (-7).dp)
+                        .size(24.dp)
+                        .background(Color(0xF0E8E8ED), CircleShape)
+                        .pointerInput(Unit) {
+                            detectTapGestures { remove?.invoke() }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(Modifier.size(width = 11.dp, height = 2.dp).background(Color.Black))
+                }
+            }
+        }
 
         if (!compact) {
             Spacer(Modifier.height(6.dp))
@@ -1434,14 +1421,6 @@ fun AppIcon(
                     )
                 )
             )
-
-            if (editing && selected) {
-                Text(
-                    "✓",
-                    color = Color.White,
-                    fontSize = 12.sp
-                )
-            }
         }
     }
 }
@@ -1451,6 +1430,7 @@ fun FolderTile(
     folder: DesktopItem.Folder,
     icons: List<AppEntry>,
     dragging: Boolean = false,
+    wiggling: Boolean = false,
     onClick: () -> Unit = {},
     onDragStart: (Offset) -> Unit = {},
     onDrag: (Offset) -> Unit = {},
@@ -1461,11 +1441,20 @@ fun FolderTile(
     val move by rememberUpdatedState(onDrag)
     val end by rememberUpdatedState(onDragEnd)
     var topLeft by remember { mutableStateOf(Offset.Zero) }
+    val angle by rememberInfiniteTransition(label = "folder-wiggle").animateFloat(
+        initialValue = -1.2f,
+        targetValue = 1.2f,
+        animationSpec = infiniteRepeatable(tween(180), RepeatMode.Reverse),
+        label = "folder-angle"
+    )
 
     Column(
         modifier = Modifier
             .width(68.dp)
-            .graphicsLayer { alpha = if (dragging) 0f else 1f }
+            .graphicsLayer {
+                alpha = if (dragging) 0f else 1f
+                rotationZ = if (wiggling) angle else 0f
+            }
             .onGloballyPositioned { topLeft = it.boundsInRoot().topLeft }
             .pointerInput(folder.id) {
                 awaitEachGesture {
