@@ -170,13 +170,26 @@ fun drawableToBitmap(drawable: Drawable): Bitmap {
     return bitmap
 }
 
+// откуда тапнули, чтобы приложение «выросло» из иконки
+var tapBounds: Rect? = null
+
 fun launchApp(context: Context, packageName: String) {
     try {
         context.packageManager
             .getLaunchIntentForPackage(packageName)
             ?.let {
                 it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(it)
+                val from = tapBounds
+                tapBounds = null
+                val view = (context as? android.app.Activity)?.window?.decorView
+                val options = if (from != null && view != null) {
+                    android.app.ActivityOptions.makeClipRevealAnimation(
+                        view,
+                        from.left.toInt(), from.top.toInt(),
+                        from.width.toInt(), from.height.toInt()
+                    ).toBundle()
+                } else null
+                context.startActivity(it, options)
             }
     } catch (_: Exception) {
     }
@@ -739,7 +752,7 @@ fun createFolder(packageName: String) {
                                                             (it is DesktopItem.Folder && app.packageName in it.apps)
                                                     } || app.packageName in desktop.dock
                                                     if (!onDesktop) {
-                                                        placeOnPage(app.packageName, currentPage)
+                                                        placeOnPage(app.packageName, minOf(currentPage, maxOf(3, desktop.pages.size) - 1))
                                                         close()
                                                     }
                                                 }
@@ -792,7 +805,7 @@ fun createFolder(packageName: String) {
 
                     val pagerState = rememberPagerState(
                         initialPage = currentPage,
-                        pageCount = { maxOf(3, desktop.pages.size) }
+                        pageCount = { maxOf(3, desktop.pages.size) + 1 }
                     )
                     // перенос иконки на другую страницу прокручивает экран
                     LaunchedEffect(currentPage) {
@@ -822,6 +835,14 @@ fun createFolder(packageName: String) {
                             }
                         }
                     ) { pageIndex ->
+                        if (pageIndex == maxOf(3, desktop.pages.size)) {
+                            AppLibrary(
+                                apps = apps,
+                                onSearch = { showAll = true },
+                                onLaunch = { launchApp(context, it) }
+                            )
+                            return@HorizontalPager
+                        }
                         val items = desktop.pages.getOrNull(pageIndex).orEmpty()
                         val pageSlots = (
                             items + List((24 - items.size).coerceAtLeast(0)) {
@@ -1007,7 +1028,7 @@ fun createFolder(packageName: String) {
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(vertical = 8.dp)
                 ) {
-                    repeat(pageCount) { index ->
+                    repeat(pageCount + 1) { index ->
                         Box(
                             modifier = Modifier
                                 .padding(horizontal = 5.dp)
@@ -1078,7 +1099,7 @@ fun createFolder(packageName: String) {
                             AppIcon(
                                 app = app,
                                 compact = true,
-                                onLongPress = { placeOnPage(packageName, currentPage) }
+                                onLongPress = { placeOnPage(packageName, minOf(currentPage, maxOf(3, desktop.pages.size) - 1)) }
                             ) {
                                 launchApp(context, packageName)
                             }
@@ -1352,11 +1373,24 @@ fun AppIcon(
         label = "icon-scale"
     )
 
+    var pressed by remember { mutableStateOf(false) }
+    var myBounds by remember { mutableStateOf<Rect?>(null) }
+
     Column(
         modifier = Modifier
             .width(if (compact) 64.dp else 76.dp)
             .onGloballyPositioned { coordinates ->
+                myBounds = coordinates.boundsInRoot()
                 if (!compact) onPositioned(coordinates.boundsInRoot())
+            }
+            .pointerInput(app.packageName) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+                    tapBounds = myBounds
+                    waitForUpOrCancellation()
+                    pressed = false
+                }
             }
             .pointerInput(app.packageName, compact) {
                 awaitEachGesture {
@@ -1406,7 +1440,11 @@ fun AppIcon(
             Image(
                 bitmap = bitmap,
                 contentDescription = app.name,
-                modifier = Modifier.size(60.dp).clip(RoundedCornerShape(15.dp))
+                modifier = Modifier.size(60.dp).clip(RoundedCornerShape(15.dp)),
+                colorFilter = if (pressed) androidx.compose.ui.graphics.ColorFilter.tint(
+                    Color.Black.copy(alpha = 0.3f),
+                    androidx.compose.ui.graphics.BlendMode.SrcAtop
+                ) else null
             )
 
             // значок «−» в режиме редактирования
@@ -1559,5 +1597,182 @@ fun GlassCard(title: String, value: String) {
             color = Color.White,
             fontSize = 23.sp
         )
+    }
+}
+
+// Категория приложения: что сообщает Android, плюс подсказки по имени пакета
+fun categoryOf(context: Context, pkg: String): String {
+    val p = pkg.lowercase()
+    fun has(vararg words: String) = words.any { it in p }
+    val system = try {
+        context.packageManager.getApplicationInfo(pkg, 0).category
+    } catch (_: Exception) {
+        -1
+    }
+    return when {
+        has("bank", "sber", "tinkoff", "alfa", "vtb", "pay", "wallet", "kviku") -> "Финансы"
+        has("ozon", "wildberries", "avito", "aliexpress", "market", "shop") -> "Покупки"
+        has("telegram", "whatsapp", "vkontakte", "messag", "oneme", "dialer", "contacts", "mail") -> "Общение"
+        system == android.content.pm.ApplicationInfo.CATEGORY_SOCIAL -> "Общение"
+        system == android.content.pm.ApplicationInfo.CATEGORY_GAME -> "Игры"
+        system == android.content.pm.ApplicationInfo.CATEGORY_AUDIO ||
+            system == android.content.pm.ApplicationInfo.CATEGORY_VIDEO ||
+            has("youtube", "music", "video", "player") -> "Медиа"
+        system == android.content.pm.ApplicationInfo.CATEGORY_IMAGE ||
+            has("camera", "gallery", "photo") -> "Фото"
+        system == android.content.pm.ApplicationInfo.CATEGORY_MAPS ||
+            has("maps", "taxi", "auto", "drive2", "navi") -> "Транспорт"
+        system == android.content.pm.ApplicationInfo.CATEGORY_PRODUCTIVITY ||
+            has("docs", "files", "office", "calendar", "note", "chatgpt", "claude") -> "Работа"
+        has("android", "google", "oplus", "oneplus", "coloros", "heytap") -> "Система"
+        else -> "Другое"
+    }
+}
+
+@Composable
+fun LibraryIcon(app: AppEntry, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
+    val bitmap = remember(app.packageName) {
+        drawableToBitmap(app.icon).asImageBitmap()
+    }
+    val click by rememberUpdatedState(onClick)
+    Image(
+        bitmap = bitmap,
+        contentDescription = app.name,
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(size / 4))
+            .pointerInput(app.packageName) { detectTapGestures { click() } }
+    )
+}
+
+@Composable
+fun AppLibrary(
+    apps: List<AppEntry>,
+    onSearch: () -> Unit,
+    onLaunch: (String) -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val groups = remember(apps) {
+        apps.groupBy { categoryOf(context, it.packageName) }
+            .toList()
+            .sortedBy { (name, list) -> if (name == "Другое") 1000 else -list.size }
+    }
+    var opened by remember { mutableStateOf<String?>(null) }
+    val openedApps = groups.firstOrNull { it.first == opened }?.second
+    if (openedApps != null) BackHandler { opened = null }
+
+    Column(Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp)
+                .height(44.dp)
+                .clip(CircleShape)
+                .background(Color.White.copy(alpha = 0.22f))
+                .pointerInput(Unit) {
+                    detectTapGestures { if (opened != null) opened = null else onSearch() }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                if (openedApps != null) "‹  $opened" else "⌕  Библиотека приложений",
+                color = Color.White,
+                fontSize = 16.sp
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 4.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            if (openedApps != null) {
+                openedApps.chunked(4).forEach { row ->
+                    Row(Modifier.fillMaxWidth()) {
+                        row.forEach { app ->
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                LibraryIcon(app, 60.dp) { onLaunch(app.packageName) }
+                                Text(
+                                    app.name,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
+                                )
+                            }
+                        }
+                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            } else {
+                groups.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        pair.forEach { (name, list) ->
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                // 4 места: если приложений больше, последнее открывает категорию
+                                val big = if (list.size > 4) 3 else list.size
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(28.dp))
+                                        .background(Color.White.copy(alpha = 0.18f))
+                                        .padding(12.dp)
+                                ) {
+                                    for (r in 0..1) {
+                                        Row(Modifier.fillMaxWidth().weight(1f)) {
+                                            for (c in 0..1) {
+                                                val i = r * 2 + c
+                                                Box(
+                                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (i < big) {
+                                                        LibraryIcon(list[i], 56.dp) {
+                                                            onLaunch(list[i].packageName)
+                                                        }
+                                                    } else if (i == 3 && list.size > 4) {
+                                                        Column(
+                                                            modifier = Modifier.pointerInput(name) {
+                                                                detectTapGestures { opened = name }
+                                                            },
+                                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                        ) {
+                                                            list.drop(3).take(4).chunked(2).forEach { mini ->
+                                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                                    mini.forEach { app ->
+                                                                        LibraryIcon(app, 26.dp) { opened = name }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Text(
+                                    name,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
     }
 }
