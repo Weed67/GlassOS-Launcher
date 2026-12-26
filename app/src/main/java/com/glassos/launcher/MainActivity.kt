@@ -15,6 +15,8 @@ import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.AdaptiveIconDrawable
 import androidx.compose.foundation.border
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
@@ -728,31 +730,35 @@ fun createFolder(packageName: String) {
                             .onGloballyPositioned { leftBounds = it.boundsInRoot() }
                     )
 
-                    val pageSlots = (
-                        pageApps + List((24 - pageApps.size).coerceAtLeast(0)) {
-                            DesktopItem.Empty
+                    val pagerState = rememberPagerState(
+                        initialPage = currentPage,
+                        pageCount = { maxOf(3, desktop.pages.size) }
+                    )
+                    // перенос иконки на другую страницу прокручивает экран
+                    LaunchedEffect(currentPage) {
+                        if (pagerState.currentPage != currentPage) {
+                            pagerState.animateScrollToPage(currentPage)
                         }
-                    ).take(24)
+                    }
+                    // после свайпа запоминаем страницу
+                    LaunchedEffect(pagerState) {
+                        snapshotFlow { pagerState.settledPage }
+                            .collect { currentPage = it }
+                    }
 
-                    var swipe by remember { mutableFloatStateOf(0f) }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .pointerInput(Unit) {
-                                detectHorizontalDragGestures(
-                                    onDragStart = { swipe = 0f },
-                                    onDragEnd = {
-                                        val last = maxOf(3, desktop.pages.size) - 1
-                                        if (swipe < -120f) currentPage = minOf(currentPage + 1, last)
-                                        if (swipe > 120f) currentPage = maxOf(currentPage - 1, 0)
-                                    }
-                                ) { change, amount ->
-                                    change.consume()
-                                    swipe += amount
-                                }
+                    HorizontalPager(
+                        state = pagerState,
+                        userScrollEnabled = draggedPackage == null,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    ) { pageIndex ->
+                        val items = desktop.pages.getOrNull(pageIndex).orEmpty()
+                        val pageSlots = (
+                            items + List((24 - items.size).coerceAtLeast(0)) {
+                                DesktopItem.Empty
                             }
-                    ) {
+                        ).take(24)
+
+                        Column(modifier = Modifier.fillMaxSize()) {
                         pageSlots.chunked(4).forEachIndexed { rowIndex, rowItems ->
                             Row(
                                 modifier = Modifier.fillMaxWidth().weight(1f),
@@ -766,7 +772,7 @@ fun createFolder(packageName: String) {
                                             .weight(1f)
                                             .fillMaxHeight()
                                             .onGloballyPositioned { coordinates ->
-                                                cellBounds[slotIndex] =
+                                                if (pageIndex == pagerState.currentPage) cellBounds[slotIndex] =
                                                     coordinates.boundsInRoot()
                                             },
                                         contentAlignment = Alignment.Center
@@ -786,7 +792,7 @@ fun createFolder(packageName: String) {
                                                             selectedPackage = app.packageName
                                                         },
                                                         onPositioned = { bounds ->
-                                                            iconBounds[app.packageName] = bounds
+                                                            if (pageIndex == pagerState.currentPage) iconBounds[app.packageName] = bounds
                                                         },
                                                         onDragStart = { fingerPosition ->
                                                             editing = true
@@ -911,6 +917,7 @@ fun createFolder(packageName: String) {
                                     }
                                 }
                             }
+                        }
                         }
                     }
                     Box(
