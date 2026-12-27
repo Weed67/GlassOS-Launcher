@@ -46,7 +46,7 @@ fun loadWallpaper(context: Context): Wallpaper? {
     val small = Bitmap.createScaledBitmap(
         sharp, maxOf(1, sharp.width / 8), maxOf(1, sharp.height / 8), true
     )
-    return Wallpaper(sharp.asImageBitmap(), blur(small, 4).asImageBitmap())
+    return Wallpaper(sharp.asImageBitmap(), blur(small, 7).asImageBitmap())
 }
 
 // Простое размытие в три прохода по маленькой копии

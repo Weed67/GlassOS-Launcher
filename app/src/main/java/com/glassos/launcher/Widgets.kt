@@ -88,7 +88,7 @@ fun TopWidgets(now: Date, modifier: Modifier = Modifier) {
                 color = Color(0xFFE5383B), fontSize = 12.sp, maxLines = 1)
             Text(SimpleDateFormat("d", ru).format(now), color = Color.Black, fontSize = 40.sp)
             Spacer(Modifier.weight(1f))
-            Text(SimpleDateFormat("LLLL yyyy", ru).format(now), color = Color.Gray, fontSize = 14.sp)
+            TodayEvent(now)
         }
     }
 }

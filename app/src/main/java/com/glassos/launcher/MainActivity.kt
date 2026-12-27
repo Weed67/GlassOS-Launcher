@@ -1049,7 +1049,7 @@ fun createFolder(packageName: String) {
                         .padding(vertical = 8.dp)
                         .graphicsLayer { alpha = if (currentPage >= maxOf(3, desktop.pages.size)) 0f else 1f }
                         .glass(wallpaper, screenSize, CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                        .border(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.7f), Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.45f))), CircleShape)
                         .pointerInput(Unit) { detectTapGestures { showAll = true } }
                         .height(30.dp)
                         .widthIn(min = 90.dp)
@@ -1097,7 +1097,7 @@ fun createFolder(packageName: String) {
                         .onGloballyPositioned { dockBounds = it.boundsInRoot() }
                         .padding(horizontal = 8.dp)
                         .glass(wallpaper, screenSize, RoundedCornerShape(36.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(36.dp))
+                        .border(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.7f), Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.45f))), RoundedCornerShape(36.dp))
                         .padding(
                             horizontal = 10.dp,
                             vertical = 14.dp
