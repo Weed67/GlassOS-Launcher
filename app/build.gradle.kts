@@ -12,8 +12,8 @@ android {
         applicationId = "com.glassos.launcher"
         minSdk = 26
         targetSdk = 35
-        versionCode = 29
-        versionName = "0.22.0"
+        versionCode = 31
+        versionName = "0.24.0"
     }
 
     buildFeatures {

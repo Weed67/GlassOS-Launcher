@@ -143,7 +143,9 @@ fun loadApps(context: Context): List<AppEntry> {
         .sortedBy { it.name.lowercase(Locale.getDefault()) }
 }
 
-fun drawableToBitmap(drawable: Drawable): Bitmap {
+fun drawableToBitmap(drawable: Drawable): Bitmap = iosShape(rawIcon(drawable))
+
+private fun rawIcon(drawable: Drawable): Bitmap {
     if (drawable is AdaptiveIconDrawable) {
         val result = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(result)
@@ -627,6 +629,9 @@ fun createFolder(packageName: String) {
 
     var showSettings by remember { mutableStateOf(false) }
     var swiping by remember { mutableStateOf(false) }
+    var menuApp by remember { mutableStateOf<String?>(null) }
+    var menuBounds by remember { mutableStateOf<Rect?>(null) }
+    var moved by remember { mutableStateOf(Offset.Zero) }
     var showMenu by remember { mutableStateOf(false) }
     var showPages by remember { mutableStateOf(false) }
     var showControl by remember { mutableStateOf(false) }
@@ -791,7 +796,7 @@ fun createFolder(packageName: String) {
                                     Image(
                                         bitmap = bitmap,
                                         contentDescription = null,
-                                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
+                                        modifier = Modifier.size(40.dp).clip(RoundedCornerShape(percent = 18))
                                     )
                                     Spacer(Modifier.width(14.dp))
                                     Text(
@@ -927,25 +932,35 @@ fun createFolder(packageName: String) {
                                                         selected = selectedPackage == app.packageName,
                                                         onRemove = { removeFromDesktop(app.packageName) },
                                                         onLongPress = {
-                                                            editing = true
+                                                            moved = Offset.Zero
+                                                            if (!editing) {
+                                                                menuBounds = tapBounds
+                                                                menuApp = app.packageName
+                                                            }
                                                             selectedPackage = app.packageName
                                                         },
                                                         onPositioned = { bounds ->
                                                             if (pageIndex == pagerState.currentPage) iconBounds[app.packageName] = bounds
                                                         },
                                                         onDragStart = { fingerPosition ->
-                                                            editing = true
+                                                            if (menuApp == null) editing = true
                                                             selectedPackage = app.packageName
                                                             draggedPackage = app.packageName
                                                             dragPosition =
                                                                 iconBounds[app.packageName]?.topLeft?.plus(fingerPosition)
                                                         },
                                                         onDrag = { delta ->
+                                                            moved += delta
+                                                            if (menuApp != null && moved.getDistance() > 40f) {
+                                                                menuApp = null
+                                                                editing = true
+                                                            }
                                                             dragPosition =
                                                                 (dragPosition ?: Offset.Zero) + delta
                                                         },
                                                         onDragEnd = {
-                                                            val source = draggedPackage
+                                                            // палец не двигали: остаётся меню, никуда не переносим
+                                                            val source = if (menuApp == null) draggedPackage else null
                                                             val point = dragPosition
 
                                                             var handled = false
@@ -1124,7 +1139,10 @@ fun createFolder(packageName: String) {
                                 onRemove = { removeFromDesktop(packageName) },
                                 onLongPress = {
                                     if (editing) placeOnPage(packageName, minOf(currentPage, maxOf(1, desktop.pages.size) - 1))
-                                    else editing = true
+                                    else {
+                                        menuBounds = tapBounds
+                                        menuApp = packageName
+                                    }
                                 }
                             ) {
                                 if (!editing) launchApp(context, packageName)
@@ -1179,7 +1197,7 @@ fun createFolder(packageName: String) {
                         Image(
                             bitmap = bitmap,
                             contentDescription = app.name,
-                            modifier = Modifier.size(60.dp).clip(RoundedCornerShape(15.dp))
+                            modifier = Modifier.size(60.dp).clip(RoundedCornerShape(percent = 18))
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
@@ -1344,6 +1362,22 @@ fun createFolder(packageName: String) {
         PagesScreen(desktop.pages, appMap, wallpaper, { updatePages(it) }) { showPages = false }
     }
 
+    menuApp?.let { pkg ->
+        AppMenu(
+            context = context,
+            packageName = pkg,
+            icon = menuBounds,
+            wallpaper = wallpaper,
+            screen = screenSize,
+            onRemove = { removeFromDesktop(pkg) },
+            onEdit = { editing = true },
+            onClose = {
+                menuApp = null
+                if (!editing) selectedPackage = null
+            }
+        )
+    }
+
     // Переименование папки
     renameFolder?.let { folder ->
         AlertDialog(
@@ -1389,458 +1423,6 @@ fun createFolder(packageName: String) {
                 }
             }
         )
-    }
-}
-
-@Composable
-fun AppIcon(
-    app: AppEntry,
-    compact: Boolean = false,
-    editing: Boolean = false,
-    selected: Boolean = false,
-    dragging: Boolean = false,
-    onLongPress: () -> Unit = {},
-    onPositioned: (Rect) -> Unit = {},
-    onDragStart: (Offset) -> Unit = {},
-    onDrag: (Offset) -> Unit = {},
-    onDragEnd: () -> Unit = {},
-    onRemove: (() -> Unit)? = null,
-    onClick: () -> Unit
-) {
-    val remove by rememberUpdatedState(onRemove)
-    val bitmap = remember(app.packageName) {
-        drawableToBitmap(app.icon).asImageBitmap()
-    }
-
-    val wiggleTransition = rememberInfiniteTransition(label = "icon-wiggle")
-    val wiggle by wiggleTransition.animateFloat(
-        initialValue = -1.2f,
-        targetValue = 1.2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(180),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "wiggle"
-    )
-
-    val iconScale by animateFloatAsState(
-        targetValue = if (selected) 1.12f else 1f,
-        animationSpec = spring(
-            dampingRatio = 0.55f,
-            stiffness = 420f
-        ),
-        label = "icon-scale"
-    )
-
-    var pressed by remember { mutableStateOf(false) }
-    var myBounds by remember { mutableStateOf<Rect?>(null) }
-
-    Column(
-        modifier = Modifier
-            .width(if (compact) 68.dp else 76.dp)
-            .onGloballyPositioned { coordinates ->
-                myBounds = coordinates.boundsInRoot()
-                if (!compact) onPositioned(coordinates.boundsInRoot())
-            }
-            .pointerInput(app.packageName) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    pressed = true
-                    tapBounds = myBounds
-                    waitForUpOrCancellation()
-                    pressed = false
-                }
-            }
-            .pointerInput(app.packageName, compact) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-
-                    if (compact) {
-                        val released = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                            waitForUpOrCancellation() != null
-                        }
-                        if (released == null) onLongPress()
-                        else if (released) onClick()
-                    } else {
-                        val longPress = awaitLongPressOrCancellation(down.id)
-
-                        if (longPress == null) {
-                            // свайп не должен открывать приложение
-                            val up = currentEvent.changes.firstOrNull { it.id == down.id }
-                            if (up != null && !up.pressed && !up.isConsumed &&
-                                (up.position - down.position).getDistance() < viewConfiguration.touchSlop * 2
-                            ) onClick()
-                        } else {
-                            onLongPress()
-                            onDragStart(longPress.position)
-
-                            drag(longPress.id) { change ->
-                                val delta = change.positionChange()
-                                change.consume()
-                                onDrag(delta)
-                            }
-
-                            onDragEnd()
-                        }
-                    }
-                }
-            }
-            .graphicsLayer {
-                scaleX = iconScale
-                scaleY = iconScale
-                rotationZ = if (editing && !selected) wiggle else 0f
-                translationY = if (selected) -7.dp.toPx() else 0f
-                shadowElevation = if (selected) 18.dp.toPx() else 0f
-                alpha = if (dragging) 0f else 1f
-            },
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box {
-            Image(
-                bitmap = bitmap,
-                contentDescription = app.name,
-                modifier = Modifier.size(Settings.iconSize.dp).clip(RoundedCornerShape(15.dp)),
-                colorFilter = if (pressed) androidx.compose.ui.graphics.ColorFilter.tint(
-                    Color.Black.copy(alpha = 0.3f),
-                    androidx.compose.ui.graphics.BlendMode.SrcAtop
-                ) else null
-            )
-
-            if (!editing) NotifBadge(app.packageName, Modifier.align(Alignment.TopEnd))
-
-            // значок «−» в режиме редактирования
-            if (editing && onRemove != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .offset(x = (-7).dp, y = (-7).dp)
-                        .size(24.dp)
-                        .background(Color(0xF0E8E8ED), CircleShape)
-                        .pointerInput(Unit) {
-                            detectTapGestures { remove?.invoke() }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(Modifier.size(width = 11.dp, height = 2.dp).background(Color.Black))
-                }
-            }
-        }
-
-        if (!compact) {
-            Spacer(Modifier.height(6.dp))
-
-            Text(
-                app.name,
-                color = Color.White,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                style = androidx.compose.ui.text.TextStyle(
-                    shadow = androidx.compose.ui.graphics.Shadow(
-                        color = Color.Black.copy(alpha = 0.6f),
-                        offset = Offset(0f, 2f),
-                        blurRadius = 6f
-                    )
-                )
-            )
-        }
-    }
-}
-
-@Composable
-fun FolderTile(
-    folder: DesktopItem.Folder,
-    icons: List<AppEntry>,
-    dragging: Boolean = false,
-    wiggling: Boolean = false,
-    onClick: () -> Unit = {},
-    onDragStart: (Offset) -> Unit = {},
-    onDrag: (Offset) -> Unit = {},
-    onDragEnd: () -> Unit = {}
-) {
-    val click by rememberUpdatedState(onClick)
-    val start by rememberUpdatedState(onDragStart)
-    val move by rememberUpdatedState(onDrag)
-    val end by rememberUpdatedState(onDragEnd)
-    var topLeft by remember { mutableStateOf(Offset.Zero) }
-    val angle by rememberInfiniteTransition(label = "folder-wiggle").animateFloat(
-        initialValue = -1.2f,
-        targetValue = 1.2f,
-        animationSpec = infiniteRepeatable(tween(180), RepeatMode.Reverse),
-        label = "folder-angle"
-    )
-
-    Column(
-        modifier = Modifier
-            .width(76.dp)
-            .graphicsLayer {
-                alpha = if (dragging) 0f else 1f
-                rotationZ = if (wiggling) angle else 0f
-            }
-            .onGloballyPositioned { topLeft = it.boundsInRoot().topLeft }
-            .pointerInput(folder.id) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val longPress = awaitLongPressOrCancellation(down.id)
-
-                    if (longPress == null) {
-                        // свайп не должен открывать папку
-                        val up = currentEvent.changes.firstOrNull { it.id == down.id }
-                        if (up != null && !up.pressed && !up.isConsumed &&
-                            (up.position - down.position).getDistance() < viewConfiguration.touchSlop * 2
-                        ) click()
-                    } else {
-                        start(topLeft + longPress.position)
-                        drag(longPress.id) { change ->
-                            val delta = change.positionChange()
-                            change.consume()
-                            move(delta)
-                        }
-                        end()
-                    }
-                }
-            },
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box {
-        Column(
-            modifier = Modifier
-                .size(Settings.iconSize.dp)
-                .background(Color.White.copy(alpha = 0.25f), RoundedCornerShape(15.dp))
-                .padding(6.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            icons.chunked(3).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    row.forEach { app ->
-                        val mini = remember(app.packageName) {
-                            drawableToBitmap(app.icon).asImageBitmap()
-                        }
-                        Image(mini, app.name, Modifier.size(((Settings.iconSize - 16) / 3).dp).clip(RoundedCornerShape(4.dp)))
-                    }
-                }
-            }
-        }
-
-        if (!wiggling) NotifBadge(folder.apps, Modifier.align(Alignment.TopEnd))
-        }
-
-        Spacer(Modifier.height(6.dp))
-
-        Text(
-            folder.name,
-            color = Color.White,
-            fontSize = 11.sp,
-            maxLines = 1,
-            textAlign = TextAlign.Center
-        )
-    }
-}
-
-@Composable
-fun GlassCard(title: String, value: String) {
-    Column(
-        modifier = Modifier
-            .width(145.dp)
-            .background(
-                Color.White.copy(alpha = 0.17f),
-                RoundedCornerShape(25.dp)
-            )
-            .padding(18.dp)
-    ) {
-        Text(
-            title,
-            color = Color.White.copy(alpha = 0.75f),
-            fontSize = 11.sp
-        )
-
-        Spacer(Modifier.height(12.dp))
-
-        Text(
-            value,
-            color = Color.White,
-            fontSize = 23.sp
-        )
-    }
-}
-
-// Категория приложения: что сообщает Android, плюс подсказки по имени пакета
-fun categoryOf(context: Context, pkg: String): String {
-    val p = pkg.lowercase()
-    fun has(vararg words: String) = words.any { it in p }
-    val system = try {
-        context.packageManager.getApplicationInfo(pkg, 0).category
-    } catch (_: Exception) {
-        -1
-    }
-    return when {
-        has("bank", "sber", "tinkoff", "alfa", "vtb", "pay", "wallet", "kviku") -> "Финансы"
-        has("drive2") -> "Транспорт"
-        has("chrome", "browser") -> "Утилиты"
-        has("ozon", "wildberries", "avito", "aliexpress", "market", "shop") -> "Покупки"
-        has("telegram", "whatsapp", "vkontakte", "messag", "oneme", "dialer", "contacts", "mail") -> "Общение"
-        system == android.content.pm.ApplicationInfo.CATEGORY_SOCIAL -> "Общение"
-        system == android.content.pm.ApplicationInfo.CATEGORY_GAME -> "Игры"
-        system == android.content.pm.ApplicationInfo.CATEGORY_AUDIO ||
-            system == android.content.pm.ApplicationInfo.CATEGORY_VIDEO ||
-            has("youtube", "music", "video", "player") -> "Медиа"
-        system == android.content.pm.ApplicationInfo.CATEGORY_IMAGE ||
-            has("camera", "gallery", "photo") -> "Фото"
-        system == android.content.pm.ApplicationInfo.CATEGORY_MAPS ||
-            has("maps", "taxi", "auto", "drive2", "navi") -> "Транспорт"
-        system == android.content.pm.ApplicationInfo.CATEGORY_PRODUCTIVITY ||
-            has("docs", "files", "office", "calendar", "note", "chatgpt", "claude") -> "Работа"
-        has("android", "google", "oplus", "oneplus", "coloros", "heytap") -> "Система"
-        else -> "Другое"
-    }
-}
-
-@Composable
-fun LibraryIcon(app: AppEntry, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
-    val bitmap = remember(app.packageName) {
-        drawableToBitmap(app.icon).asImageBitmap()
-    }
-    val click by rememberUpdatedState(onClick)
-    Image(
-        bitmap = bitmap,
-        contentDescription = app.name,
-        modifier = Modifier
-            .size(size)
-            .clip(RoundedCornerShape(size / 4))
-            .pointerInput(app.packageName) { detectTapGestures { click() } }
-    )
-}
-
-@Composable
-fun AppLibrary(
-    apps: List<AppEntry>,
-    onSearch: () -> Unit,
-    onLaunch: (String) -> Unit
-) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val groups = remember(apps) {
-        apps.groupBy { categoryOf(context, it.packageName) }
-            .toList()
-            .sortedBy { (name, list) -> if (name == "Другое") 1000 else -list.size }
-    }
-    var opened by remember { mutableStateOf<String?>(null) }
-    val openedApps = groups.firstOrNull { it.first == opened }?.second
-    if (openedApps != null) BackHandler { opened = null }
-
-    Column(Modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp)
-                .height(44.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.22f))
-                .pointerInput(Unit) {
-                    detectTapGestures { if (opened != null) opened = null else onSearch() }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                if (openedApps != null) "‹  $opened" else "⌕  Библиотека приложений",
-                color = Color.White,
-                fontSize = 16.sp
-            )
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 4.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            if (openedApps != null) {
-                openedApps.chunked(4).forEach { row ->
-                    Row(Modifier.fillMaxWidth()) {
-                        row.forEach { app ->
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                LibraryIcon(app, 60.dp) { onLaunch(app.packageName) }
-                                Text(
-                                    app.name,
-                                    color = Color.White,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
-                                )
-                            }
-                        }
-                        repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-                    }
-                }
-            } else {
-                groups.chunked(2).forEach { pair ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        pair.forEach { (name, list) ->
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                // 4 места: если приложений больше, последнее открывает категорию
-                                val big = if (list.size > 4) 3 else list.size
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .aspectRatio(1f)
-                                        .clip(RoundedCornerShape(28.dp))
-                                        .background(Color.White.copy(alpha = 0.18f))
-                                        .padding(12.dp)
-                                ) {
-                                    for (r in 0..1) {
-                                        Row(Modifier.fillMaxWidth().weight(1f)) {
-                                            for (c in 0..1) {
-                                                val i = r * 2 + c
-                                                Box(
-                                                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    if (i < big) {
-                                                        LibraryIcon(list[i], 56.dp) {
-                                                            onLaunch(list[i].packageName)
-                                                        }
-                                                    } else if (i == 3 && list.size > 4) {
-                                                        Column(
-                                                            modifier = Modifier.pointerInput(name) {
-                                                                detectTapGestures { opened = name }
-                                                            },
-                                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                                        ) {
-                                                            list.drop(3).take(4).chunked(2).forEach { mini ->
-                                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                                    mini.forEach { app ->
-                                                                        LibraryIcon(app, 26.dp) { opened = name }
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                Text(
-                                    name,
-                                    color = Color.White,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(top = 6.dp)
-                                )
-                            }
-                        }
-                        if (pair.size == 1) Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-        }
     }
 }
 
