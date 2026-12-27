@@ -22,6 +22,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
+import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.ui.draw.clip
@@ -606,6 +607,9 @@ fun createFolder(packageName: String) {
         selectedPackage = null
     }
 
+    var showSettings by remember { mutableStateOf(false) }
+    var swiping by remember { mutableStateOf(false) }
+    remember { Settings.load(context) }
     var screenSize by remember { mutableStateOf(IntSize.Zero) }
     var wallpaper by remember { mutableStateOf<Wallpaper?>(null) }
     var wallpaperVersion by remember { mutableIntStateOf(0) }
@@ -819,6 +823,14 @@ fun createFolder(packageName: String) {
                             .collect { currentPage = it }
                     }
 
+                    LaunchedEffect(pagerState) {
+                        snapshotFlow { pagerState.isScrollInProgress }
+                            .collectLatest {
+                                if (!it) delay(800)
+                                swiping = it
+                            }
+                    }
+
                     HorizontalPager(
                         state = pagerState,
                         userScrollEnabled = draggedPackage == null && draggedFolder == null,
@@ -852,12 +864,12 @@ fun createFolder(packageName: String) {
 
                         Column(modifier = Modifier.fillMaxSize()) {
                         // часы на первой странице, пока в ней свободны два нижних ряда
-                        val widget = pageIndex == 0 && pageSlots.drop(16).all { it is DesktopItem.Empty }
+                        val widget = Settings.showClock && pageIndex == 0 && pageSlots.drop(16).all { it is DesktopItem.Empty }
                         if (widget) {
                             SideEffect {
                                 if (pagerState.currentPage == 0) (16..23).forEach { cellBounds.remove(it) }
                             }
-                            ClockWidget(now, Modifier.weight(2f))
+                            TopWidgets(now, Modifier.weight(2f))
                         }
                         pageSlots.take(if (widget) 16 else 24).chunked(4).forEachIndexed { rowIndex, rowItems ->
                             Row(
@@ -1031,45 +1043,36 @@ fun createFolder(packageName: String) {
                     )
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(vertical = 8.dp)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .padding(vertical = 8.dp)
+                        .graphicsLayer { alpha = if (currentPage >= maxOf(3, desktop.pages.size)) 0f else 1f }
+                        .glass(wallpaper, screenSize, CircleShape)
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                        .pointerInput(Unit) { detectTapGestures { showAll = true } }
+                        .height(30.dp)
+                        .widthIn(min = 90.dp)
+                        .padding(horizontal = 12.dp)
                 ) {
-                    repeat(pageCount + 1) { index ->
-                        Box(
-                            modifier = Modifier
-                                .padding(horizontal = 5.dp)
-                                .size(
-                                    if (currentPage == index) 9.dp
-                                    else 7.dp
+                    if (swiping || editing) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            repeat(pageCount + 1) { index ->
+                                Box(
+                                    Modifier.padding(horizontal = 4.dp).size(7.dp).background(
+                                        if (currentPage == index) Color.White
+                                        else Color.White.copy(alpha = 0.4f),
+                                        CircleShape
+                                    )
                                 )
-                                .background(
-                                    if (currentPage == index)
-                                        Color.White
-                                    else Color.White.copy(alpha = 0.4f),
-                                    CircleShape
-                                )
-                        )
+                            }
+                        }
+                    } else {
+                        Text("⌕ Поиск", color = Color.White, fontSize = 14.sp)
                     }
                 }
 
-                if (!editing) {
-                    Text(
-                        "⌕ Поиск",
-                        color = Color.White,
-                        fontSize = 14.sp,
-                        modifier = Modifier
-                            .pointerInput(Unit) {
-                                detectTapGestures {
-                                    showAll = true
-                                }
-                            }
-                            .graphicsLayer { alpha = if (currentPage >= maxOf(3, desktop.pages.size)) 0f else 1f }
-                            .glass(wallpaper, screenSize, CircleShape)
-                            .padding(horizontal = 16.dp, vertical = 7.dp)
-                    )
-                } else {
+                if (editing) {
                     Text(
                         "Готово",
                         color = Color.White,
@@ -1133,6 +1136,27 @@ fun createFolder(packageName: String) {
                             pickWallpaper.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
+                        }
+                    }
+                    .glass(wallpaper, screenSize, CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            )
+        }
+
+        if (editing && draggedPackage == null && !showAll) {
+            Text(
+                "Настройки",
+                color = Color.White,
+                fontSize = 14.sp,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, bottom = 112.dp)
+                    .pointerInput(Unit) {
+                        detectTapGestures {
+                            showSettings = true
+                            editing = false
+                            selectedPackage = null
                         }
                     }
                     .glass(wallpaper, screenSize, CircleShape)
@@ -1294,6 +1318,19 @@ fun createFolder(packageName: String) {
         }
     }
 
+    if (showSettings) {
+        SettingsScreen(
+            context = context,
+            wallpaper = wallpaper,
+            onPickWallpaper = {
+                pickWallpaper.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onClose = { showSettings = false }
+        )
+    }
+
     // Переименование папки
     renameFolder?.let { folder ->
         AlertDialog(
@@ -1387,7 +1424,7 @@ fun AppIcon(
 
     Column(
         modifier = Modifier
-            .width(if (compact) 64.dp else 76.dp)
+            .width(if (compact) 68.dp else 76.dp)
             .onGloballyPositioned { coordinates ->
                 myBounds = coordinates.boundsInRoot()
                 if (!compact) onPositioned(coordinates.boundsInRoot())
@@ -1449,7 +1486,7 @@ fun AppIcon(
             Image(
                 bitmap = bitmap,
                 contentDescription = app.name,
-                modifier = Modifier.size(60.dp).clip(RoundedCornerShape(15.dp)),
+                modifier = Modifier.size(Settings.iconSize.dp).clip(RoundedCornerShape(15.dp)),
                 colorFilter = if (pressed) androidx.compose.ui.graphics.ColorFilter.tint(
                     Color.Black.copy(alpha = 0.3f),
                     androidx.compose.ui.graphics.BlendMode.SrcAtop
@@ -1521,7 +1558,7 @@ fun FolderTile(
 
     Column(
         modifier = Modifier
-            .width(68.dp)
+            .width(76.dp)
             .graphicsLayer {
                 alpha = if (dragging) 0f else 1f
                 rotationZ = if (wiggling) angle else 0f
@@ -1553,7 +1590,7 @@ fun FolderTile(
     ) {
         Column(
             modifier = Modifier
-                .size(60.dp)
+                .size(Settings.iconSize.dp)
                 .background(Color.White.copy(alpha = 0.25f), RoundedCornerShape(15.dp))
                 .padding(6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1564,7 +1601,7 @@ fun FolderTile(
                         val mini = remember(app.packageName) {
                             drawableToBitmap(app.icon).asImageBitmap()
                         }
-                        Image(mini, app.name, Modifier.size(14.dp).clip(RoundedCornerShape(4.dp)))
+                        Image(mini, app.name, Modifier.size(((Settings.iconSize - 16) / 3).dp).clip(RoundedCornerShape(4.dp)))
                     }
                 }
             }
@@ -1575,8 +1612,8 @@ fun FolderTile(
         Text(
             folder.name,
             color = Color.White,
-            fontSize = 10.sp,
-            maxLines = 2,
+            fontSize = 11.sp,
+            maxLines = 1,
             textAlign = TextAlign.Center
         )
     }
@@ -1791,29 +1828,103 @@ fun AppLibrary(
 @Composable
 fun ClockWidget(now: Date, modifier: Modifier = Modifier) {
     val russian = Locale("ru")
-    Column(
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-            .clip(RoundedCornerShape(30.dp))
-            .background(Color.White.copy(alpha = 0.18f))
-            .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(30.dp)),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(
-            SimpleDateFormat("EEEE, d MMMM", russian).format(now)
-                .replaceFirstChar { it.uppercase() },
-            color = Color.White.copy(alpha = 0.85f),
-            fontSize = 17.sp,
-            fontWeight = FontWeight.Medium
-        )
-        Text(
-            SimpleDateFormat("HH:mm", russian).format(now),
-            color = Color.White,
-            fontSize = 72.sp,
-            lineHeight = 76.sp,
-            fontWeight = FontWeight.Light
-        )
+        WidgetCard(Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    SimpleDateFormat("EEEE", russian).format(now)
+                        .replaceFirstChar { it.uppercase() },
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    SimpleDateFormat("HH:mm", russian).format(now),
+                    color = Color.White,
+                    fontSize = 50.sp,
+                    lineHeight = 56.sp,
+                    fontWeight = FontWeight.Light,
+                    maxLines = 1
+                )
+                Text(
+                    SimpleDateFormat("d MMMM", russian).format(now),
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 15.sp
+                )
+            }
+        }
+
+        WidgetCard(Modifier.weight(1f)) {
+            val calendar = java.util.Calendar.getInstance()
+            calendar.time = now
+            val today = calendar.get(java.util.Calendar.DAY_OF_MONTH)
+            val days = calendar.getActualMaximum(java.util.Calendar.DAY_OF_MONTH)
+            calendar.set(java.util.Calendar.DAY_OF_MONTH, 1)
+            // неделя начинается с понедельника
+            val empty = (calendar.get(java.util.Calendar.DAY_OF_WEEK) + 5) % 7
+            val cells = List(empty) { 0 } + (1..days).toList()
+
+            Column(Modifier.fillMaxSize()) {
+                Text(
+                    SimpleDateFormat("LLLL", russian).format(now).uppercase(russian),
+                    color = Color(0xFFFF6961),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                val weeks = listOf(listOf("П", "В", "С", "Ч", "П", "С", "В")) +
+                    cells.chunked(7).map { week ->
+                        List(7) { i ->
+                            val day = week.getOrElse(i) { 0 }
+                            if (day == 0) "" else day.toString()
+                        }
+                    }
+                weeks.forEachIndexed { index, week ->
+                    Row(Modifier.fillMaxWidth().weight(1f)) {
+                        week.forEach { label ->
+                            val current = index > 0 && label == today.toString()
+                            Box(
+                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (current) {
+                                    Box(Modifier.size(19.dp).background(Color(0xFFFF453A), CircleShape))
+                                }
+                                Text(
+                                    label,
+                                    color = Color.White.copy(alpha = if (index == 0) 0.6f else 1f),
+                                    fontSize = 11.sp,
+                                    lineHeight = 12.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+}
+
+@Composable
+fun WidgetCard(modifier: Modifier, content: @Composable () -> Unit) {
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(26.dp))
+            .background(Color.White.copy(alpha = 0.18f))
+            .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(26.dp))
+            .padding(12.dp)
+    ) {
+        content()
+    }
+
 }

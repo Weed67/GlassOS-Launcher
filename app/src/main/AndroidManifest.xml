@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.INTERNET"/>
+
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN"/>
@@ -9,6 +11,7 @@
 
     <application
         android:label="GlassOS"
+        android:icon="@mipmap/ic_glassos"
         android:allowBackup="false"
         android:theme="@android:style/Theme.Wallpaper.NoTitleBar">
 

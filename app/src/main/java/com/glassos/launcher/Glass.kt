@@ -102,6 +102,6 @@ fun Modifier.glass(wallpaper: Wallpaper?, screen: IntSize, shape: Shape): Modifi
                     dstSize = IntSize(width, height)
                 )
             }
-            drawRect(Color.White.copy(alpha = 0.18f))
+            drawRect(Color.White.copy(alpha = Settings.glass))
         }
 }
