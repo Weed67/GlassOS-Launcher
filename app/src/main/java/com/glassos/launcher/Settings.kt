@@ -77,6 +77,13 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth().clickable { onPickWallpaper() })
             }
             Card {
+                Text("Доступ к уведомлениям (значки)  ›", color = Color.White, fontSize = 17.sp,
+                    modifier = Modifier.fillMaxWidth().clickable {
+                        context.startActivity(android.content.Intent(
+                            "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"))
+                    })
+            }
+            Card {
                 Text("Размер иконок", color = Color.White, fontSize = 17.sp)
                 Slider(value = Settings.iconSize, onValueChange = { Settings.iconSize = it },
                     onValueChangeFinished = { Settings.save(context) }, valueRange = 48f..64f)

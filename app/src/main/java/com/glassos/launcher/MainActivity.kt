@@ -631,7 +631,8 @@ fun createFolder(packageName: String) {
         modifier = Modifier
             .onSizeChanged { screenSize = it }
             .fillMaxSize()
-            .blur(if (showControl) 28.dp else 0.dp)
+            .blur(androidx.compose.animation.core.animateDpAsState(
+                if (showControl) 28.dp else 0.dp, tween(300), label = "control-blur").value)
             .background(if (showAll) Color(0x99000000) else Color.Transparent)
     ) {
         wallpaper?.let {
@@ -1500,6 +1501,8 @@ fun AppIcon(
                     androidx.compose.ui.graphics.BlendMode.SrcAtop
                 ) else null
             )
+
+            if (!editing) NotifBadge(app.packageName, Modifier.align(Alignment.TopEnd))
 
             // значок «−» в режиме редактирования
             if (editing && onRemove != null) {

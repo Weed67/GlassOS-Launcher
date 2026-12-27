@@ -19,6 +19,9 @@ import android.provider.Settings.ACTION_MANAGE_WRITE_SETTINGS
 import android.provider.Settings.ACTION_WIFI_SETTINGS
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,6 +53,14 @@ private val Blue = Color(0xFF1289F5)
 @Composable
 fun ControlCenter(context: Context, wallpaper: Wallpaper?, onClose: () -> Unit) {
     BackHandler { onClose() }
+
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val panelProgress by animateFloatAsState(
+        if (shown) 1f else 0f,
+        spring(dampingRatio = 0.72f, stiffness = 320f),
+        label = "control-open"
+    )
 
     val resolver = context.contentResolver
     val camera = remember { context.getSystemService(Context.CAMERA_SERVICE) as CameraManager }
@@ -112,7 +123,12 @@ fun ControlCenter(context: Context, wallpaper: Wallpaper?, onClose: () -> Unit) 
     Box(Modifier.fillMaxSize().background(Color(0x66000000))
         .pointerInput(Unit) { detectTapGestures { onClose() } }) {
         Column(
-            Modifier.align(Alignment.Center).width(320.dp),
+            Modifier.align(Alignment.Center).width(320.dp).graphicsLayer {
+                alpha = panelProgress.coerceIn(0f, 1f)
+                translationY = (panelProgress - 1f) * 120.dp.toPx()
+                scaleX = 0.85f + 0.15f * panelProgress
+                scaleY = 0.85f + 0.15f * panelProgress
+            },
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             BatteryBadge(battery, Modifier.align(Alignment.End))
