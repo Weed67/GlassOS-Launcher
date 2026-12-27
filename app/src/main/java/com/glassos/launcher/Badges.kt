@@ -42,7 +42,13 @@ class BadgeService : NotificationListenerService() {
 
 @Composable
 fun NotifBadge(packageName: String, modifier: Modifier) {
-    val count = Badges.counts[packageName] ?: return
+    NotifBadge(listOf(packageName), modifier)
+}
+
+@Composable
+fun NotifBadge(packages: List<String>, modifier: Modifier) {
+    val count = packages.sumOf { Badges.counts[it] ?: 0 }
+    if (count == 0) return
     Box(
         modifier.offset(x = 7.dp, y = (-7).dp)
             .height(22.dp).widthIn(min = 22.dp)

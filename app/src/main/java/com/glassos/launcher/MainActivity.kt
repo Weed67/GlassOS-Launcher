@@ -22,6 +22,9 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Brush as BrushIcon
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.ui.draw.blur
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.pager.rememberPagerState
@@ -365,7 +368,7 @@ val cellBounds = remember { mutableStateMapOf<Int, Rect>() }
         }
     }
 
-    val pageCount = maxOf(3, desktop.pages.size)
+    val pageCount = maxOf(1, desktop.pages.size)
     val pageApps = desktop.pages
         .getOrNull(currentPage)
         .orEmpty()
@@ -496,7 +499,8 @@ fun createFolder(packageName: String) {
                     else it
                 }
             },
-            hidden = (desktop.hidden + packageName).distinct()
+            hidden = (desktop.hidden + packageName).distinct(),
+            dock = desktop.dock - packageName
         )
         selectedPackage = null
     }
@@ -608,8 +612,23 @@ fun createFolder(packageName: String) {
         selectedPackage = null
     }
 
+    // удаляем пустые страницы, когда ничего не тащим (первую оставляем под виджеты)
+    LaunchedEffect(desktop, draggedPackage, draggedFolder, initialized) {
+        if (!initialized || draggedPackage != null || draggedFolder != null) return@LaunchedEffect
+        val empty = desktop.pages.indices.filter { i ->
+            i > 0 && desktop.pages[i].all { it is DesktopItem.Empty }
+        }
+        if (empty.isEmpty()) return@LaunchedEffect
+        val kept = desktop.pages.filterIndexed { i, _ -> i !in empty }
+        currentPage = if (currentPage >= desktop.pages.size) kept.size
+            else (currentPage - empty.count { it <= currentPage }).coerceIn(0, kept.size - 1)
+        desktop = desktop.copy(pages = kept)
+    }
+
     var showSettings by remember { mutableStateOf(false) }
     var swiping by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
+    var showPages by remember { mutableStateOf(false) }
     var showControl by remember { mutableStateOf(false) }
     remember { Settings.load(context) }
     var screenSize by remember { mutableStateOf(IntSize.Zero) }
@@ -760,7 +779,7 @@ fun createFolder(packageName: String) {
                                                             (it is DesktopItem.Folder && app.packageName in it.apps)
                                                     } || app.packageName in desktop.dock
                                                     if (!onDesktop) {
-                                                        placeOnPage(app.packageName, minOf(currentPage, maxOf(3, desktop.pages.size) - 1))
+                                                        placeOnPage(app.packageName, minOf(currentPage, maxOf(1, desktop.pages.size) - 1))
                                                         close()
                                                     }
                                                 }
@@ -796,7 +815,7 @@ fun createFolder(packageName: String) {
                     .padding(horizontal = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(if (editing) 52.dp else 12.dp))
 
                 Row(
                     modifier = Modifier
@@ -813,7 +832,7 @@ fun createFolder(packageName: String) {
 
                     val pagerState = rememberPagerState(
                         initialPage = currentPage,
-                        pageCount = { maxOf(3, desktop.pages.size) + 1 }
+                        pageCount = { maxOf(1, desktop.pages.size) + 1 }
                     )
                     // перенос иконки на другую страницу прокручивает экран
                     LaunchedEffect(currentPage) {
@@ -854,7 +873,7 @@ fun createFolder(packageName: String) {
                             }
                         }
                     ) { pageIndex ->
-                        if (pageIndex == maxOf(3, desktop.pages.size)) {
+                        if (pageIndex == maxOf(1, desktop.pages.size)) {
                             AppLibrary(
                                 apps = apps,
                                 onSearch = { showAll = true },
@@ -871,12 +890,12 @@ fun createFolder(packageName: String) {
 
                         Column(modifier = Modifier.fillMaxSize()) {
                         // часы на первой странице, пока в ней свободны два нижних ряда
-                        val widget = Settings.showClock && pageIndex == 0 && pageSlots.drop(16).all { it is DesktopItem.Empty }
+                        val widget = Settings.showClock && (Settings.showWeather || Settings.showCalendar) && pageIndex == 0 && pageSlots.drop(16).all { it is DesktopItem.Empty }
                         if (widget) {
                             SideEffect {
                                 if (pagerState.currentPage == 0) (16..23).forEach { cellBounds.remove(it) }
                             }
-                            TopWidgets(now, Modifier.weight(2f))
+                            TopWidgets(now, Modifier.weight(2f), editing)
                         }
                         pageSlots.take(if (widget) 16 else 24).chunked(4).forEachIndexed { rowIndex, rowItems ->
                             Row(
@@ -1054,7 +1073,7 @@ fun createFolder(packageName: String) {
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .padding(vertical = 8.dp)
-                        .graphicsLayer { alpha = if (currentPage >= maxOf(3, desktop.pages.size)) 0f else 1f }
+                        .graphicsLayer { alpha = if (currentPage >= maxOf(1, desktop.pages.size)) 0f else 1f }
                         .glass(wallpaper, screenSize, CircleShape)
                         .border(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.7f), Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0.45f))), CircleShape)
                         .pointerInput(Unit) { detectTapGestures { showAll = true } }
@@ -1079,23 +1098,6 @@ fun createFolder(packageName: String) {
                     }
                 }
 
-                if (editing) {
-                    Text(
-                        "Готово",
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier
-                            .pointerInput(Unit) {
-                                detectTapGestures {
-                                    editing = false
-                                    selectedPackage = null
-                                }
-                            }
-                            .padding(8.dp)
-                    )
-                }
-
                 Spacer(Modifier.height(10.dp))
 
                 Row(
@@ -1118,9 +1120,14 @@ fun createFolder(packageName: String) {
                             AppIcon(
                                 app = app,
                                 compact = true,
-                                onLongPress = { placeOnPage(packageName, minOf(currentPage, maxOf(3, desktop.pages.size) - 1)) }
+                                editing = editing,
+                                onRemove = { removeFromDesktop(packageName) },
+                                onLongPress = {
+                                    if (editing) placeOnPage(packageName, minOf(currentPage, maxOf(1, desktop.pages.size) - 1))
+                                    else editing = true
+                                }
                             ) {
-                                launchApp(context, packageName)
+                                if (!editing) launchApp(context, packageName)
                             }
                         }
                     }
@@ -1130,45 +1137,15 @@ fun createFolder(packageName: String) {
             }
         }
         if (editing && draggedPackage == null && !showAll) {
-            Text(
-                "Обои",
-                color = Color.White,
-                fontSize = 14.sp,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 16.dp, bottom = 112.dp)
-                    .pointerInput(Unit) {
-                        detectTapGestures {
-                            pickWallpaper.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        }
-                    }
-                    .glass(wallpaper, screenSize, CircleShape)
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            )
-        }
-
-        if (editing && draggedPackage == null && !showAll) {
-            Text(
-                "Настройки",
-                color = Color.White,
-                fontSize = 14.sp,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .navigationBarsPadding()
-                    .padding(start = 16.dp, bottom = 112.dp)
-                    .pointerInput(Unit) {
-                        detectTapGestures {
-                            showSettings = true
-                            editing = false
-                            selectedPackage = null
-                        }
-                    }
-                    .glass(wallpaper, screenSize, CircleShape)
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            )
+            EditButton(Icons.Filled.BrushIcon, Modifier.align(Alignment.TopStart),
+                wallpaper, screenSize) {
+                showMenu = true
+            }
+            EditButton(Icons.Filled.Check, Modifier.align(Alignment.TopEnd),
+                wallpaper, screenSize) {
+                editing = false
+                selectedPackage = null
+            }
         }
 
         // Плавающая иконка во время перетаскивания
@@ -1339,6 +1316,33 @@ fun createFolder(packageName: String) {
     }
 
     if (showControl) ControlCenter(context, wallpaper) { showControl = false }
+
+    if (showMenu) {
+        EditMenu(
+            context = context,
+            wallpaper = wallpaper,
+            screen = screenSize,
+            onClose = { showMenu = false },
+            onSettings = {
+                showMenu = false
+                editing = false
+                showSettings = true
+            },
+            onWallpaper = {
+                showMenu = false
+                pickWallpaper.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onPages = {
+                showMenu = false
+                showPages = true
+            }
+        )
+    }
+    if (showPages) {
+        PagesScreen(desktop.pages, appMap, wallpaper, { updatePages(it) }) { showPages = false }
+    }
 
     // Переименование папки
     renameFolder?.let { folder ->
@@ -1599,6 +1603,7 @@ fun FolderTile(
             },
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        Box {
         Column(
             modifier = Modifier
                 .size(Settings.iconSize.dp)
@@ -1616,6 +1621,9 @@ fun FolderTile(
                     }
                 }
             }
+        }
+
+        if (!wiggling) NotifBadge(folder.apps, Modifier.align(Alignment.TopEnd))
         }
 
         Spacer(Modifier.height(6.dp))
@@ -1938,4 +1946,26 @@ fun WidgetCard(modifier: Modifier, content: @Composable () -> Unit) {
         content()
     }
 
+}
+
+@Composable
+private fun EditButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    modifier: Modifier,
+    wallpaper: Wallpaper?,
+    screen: IntSize,
+    onClick: () -> Unit
+) {
+    val click by rememberUpdatedState(onClick)
+    Box(
+        modifier.statusBarsPadding().padding(horizontal = 28.dp, vertical = 8.dp)
+            .glass(wallpaper, screen, CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+            .pointerInput(Unit) { detectTapGestures { click() } }
+            .size(width = 66.dp, height = 34.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        androidx.compose.material3.Icon(icon, null, tint = Color.White,
+            modifier = Modifier.size(20.dp))
+    }
 }

@@ -28,6 +28,8 @@ object Settings {
     var iconSize by mutableFloatStateOf(60f)
     var glass by mutableFloatStateOf(0.18f)
     var showClock by mutableStateOf(true)
+    var showWeather by mutableStateOf(true)
+    var showCalendar by mutableStateOf(true)
 
     private fun prefs(context: Context) =
         context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -37,6 +39,8 @@ object Settings {
         iconSize = p.getFloat("iconSize", 60f)
         glass = p.getFloat("glass", 0.18f)
         showClock = p.getBoolean("showClock", true)
+        showWeather = p.getBoolean("showWeather", true)
+        showCalendar = p.getBoolean("showCalendar", true)
     }
 
     fun save(context: Context) {
@@ -44,6 +48,8 @@ object Settings {
             .putFloat("iconSize", iconSize)
             .putFloat("glass", glass)
             .putBoolean("showClock", showClock)
+            .putBoolean("showWeather", showWeather)
+            .putBoolean("showCalendar", showCalendar)
             .apply()
     }
 }
@@ -99,6 +105,10 @@ fun SettingsScreen(
                         modifier = Modifier.weight(1f))
                     Switch(checked = Settings.showClock, onCheckedChange = {
                         Settings.showClock = it
+                        if (it) {
+                            Settings.showWeather = true
+                            Settings.showCalendar = true
+                        }
                         Settings.save(context)
                     })
                 }
