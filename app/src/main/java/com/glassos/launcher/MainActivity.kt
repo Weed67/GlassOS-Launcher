@@ -22,6 +22,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.ui.draw.blur
 import kotlinx.coroutines.flow.collectLatest
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -609,6 +610,7 @@ fun createFolder(packageName: String) {
 
     var showSettings by remember { mutableStateOf(false) }
     var swiping by remember { mutableStateOf(false) }
+    var showControl by remember { mutableStateOf(false) }
     remember { Settings.load(context) }
     var screenSize by remember { mutableStateOf(IntSize.Zero) }
     var wallpaper by remember { mutableStateOf<Wallpaper?>(null) }
@@ -629,6 +631,7 @@ fun createFolder(packageName: String) {
         modifier = Modifier
             .onSizeChanged { screenSize = it }
             .fillMaxSize()
+            .blur(if (showControl) 28.dp else 0.dp)
             .background(if (showAll) Color(0x99000000) else Color.Transparent)
     ) {
         wallpaper?.let {
@@ -836,10 +839,13 @@ fun createFolder(packageName: String) {
                         userScrollEnabled = draggedPackage == null && draggedFolder == null,
                         modifier = Modifier.weight(1f).fillMaxHeight().pointerInput(Unit) {
                             var pulled = 0f
+                            var fromRight = false
                             detectVerticalDragGestures(
-                                onDragStart = { pulled = 0f },
+                                onDragStart = { start -> pulled = 0f; fromRight = start.x > size.width / 2 },
                                 onDragEnd = {
-                                    if (pulled > 120f && !editing) showAll = true
+                                    if (pulled > 120f && !editing) {
+                                        if (fromRight) showControl = true else showAll = true
+                                    }
                                 }
                             ) { change, amount ->
                                 change.consume()
@@ -1330,6 +1336,8 @@ fun createFolder(packageName: String) {
             onClose = { showSettings = false }
         )
     }
+
+    if (showControl) ControlCenter(context, wallpaper) { showControl = false }
 
     // Переименование папки
     renameFolder?.let { folder ->
